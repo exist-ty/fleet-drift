@@ -527,13 +527,13 @@ func ParseFstab(text string) ([]FstabMount, error) {
 }
 
 // ParseFindmnt parses `findmnt -rn -o TARGET,SOURCE,FSTYPE,OPTIONS` stdout.
+// When Linux reports stacked/overmounted targets, the top-most (last) entry wins.
 func ParseFindmnt(text string, excludedFSTypes, excludedPrefixes []string) ([]LiveMountActual, error) {
 	exclFS := make(map[string]bool, len(excludedFSTypes))
 	for _, fs := range excludedFSTypes {
 		exclFS[fs] = true
 	}
-	seen := make(map[string]bool)
-	var out []LiveMountActual
+	byTarget := make(map[string]LiveMountActual)
 	for _, rawLine := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
@@ -557,16 +557,16 @@ func ParseFindmnt(text string, excludedFSTypes, excludedPrefixes []string) ([]Li
 		if skip {
 			continue
 		}
-		if seen[target] {
-			return nil, fmt.Errorf("duplicate findmnt target %q", target)
-		}
-		seen[target] = true
-		out = append(out, LiveMountActual{
+		byTarget[target] = LiveMountActual{
 			Target:  target,
 			Source:  source,
 			FSType:  fsType,
 			Options: splitOptions(rawOpts),
-		})
+		}
+	}
+	out := make([]LiveMountActual, 0, len(byTarget))
+	for _, m := range byTarget {
+		out = append(out, m)
 	}
 	slices.SortFunc(out, func(a, b LiveMountActual) int {
 		return strings.Compare(a.Target, b.Target)

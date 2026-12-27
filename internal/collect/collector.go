@@ -22,7 +22,51 @@ import (
 const (
 	defaultCommandTimeout   = 30 * time.Second
 	maxConcurrentCollectors = 9
+	maxCommandStdoutBytes   = 16 << 20
+	maxCommandStderrBytes   = 1 << 20
 )
+
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	exceeded bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.limit <= 0 {
+		return len(p), nil
+	}
+	rem := b.limit - b.buf.Len()
+	if rem <= 0 {
+		b.exceeded = true
+		return len(p), nil
+	}
+	if len(p) > rem {
+		b.buf.Write(p[:rem])
+		b.exceeded = true
+		return len(p), nil
+	}
+	return b.buf.Write(p)
+}
+
+func (b *limitedBuffer) Bytes() []byte {
+	return b.buf.Bytes()
+}
+
+func (b *limitedBuffer) String() string {
+	return b.buf.String()
+}
+
+func cLocaleEnv(base []string) []string {
+	env := make([]string, 0, len(base)+3)
+	for _, entry := range base {
+		if strings.HasPrefix(entry, "LC_") || strings.HasPrefix(entry, "LANG=") || strings.HasPrefix(entry, "LANGUAGE=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "LC_ALL=C", "LANG=C", "LANGUAGE=C")
+}
 
 // CommandExecutor executes one fixed-argv command without a shell.
 type CommandExecutor interface {
@@ -55,13 +99,19 @@ func (e *ExecRunner) Run(ctx context.Context, name string, args ...string) ([]by
 	defer cancel()
 
 	cmd := exec.CommandContext(cmdCtx, name, args...)
-	var errBuf bytes.Buffer
-	cmd.Stderr = &errBuf
-	out, err := cmd.Output()
+	cmd.Env = cLocaleEnv(os.Environ())
+	outBuf := &limitedBuffer{limit: maxCommandStdoutBytes}
+	errBuf := &limitedBuffer{limit: maxCommandStderrBytes}
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
+	err := cmd.Run()
 	if err != nil {
 		return nil, fmt.Errorf("command %s failed: %w (stderr: %s)", name, err, domain.Redact(strings.TrimSpace(errBuf.String())))
 	}
-	return out, nil
+	if outBuf.exceeded {
+		return nil, fmt.Errorf("command %s stdout exceeded %d bytes", name, maxCommandStdoutBytes)
+	}
+	return outBuf.Bytes(), nil
 }
 
 // RunWithStatus executes name with args directly and returns stdout, stderr, and exit code.
@@ -74,10 +124,15 @@ func (e *ExecRunner) RunWithStatus(ctx context.Context, name string, args ...str
 	defer cancel()
 
 	cmd := exec.CommandContext(cmdCtx, name, args...)
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
+	cmd.Env = cLocaleEnv(os.Environ())
+	outBuf := &limitedBuffer{limit: maxCommandStdoutBytes}
+	errBuf := &limitedBuffer{limit: maxCommandStderrBytes}
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
 	err := cmd.Run()
+	if outBuf.exceeded {
+		return outBuf.Bytes(), errBuf.Bytes(), -1, fmt.Errorf("command %s stdout exceeded %d bytes", name, maxCommandStdoutBytes)
+	}
 	if err == nil {
 		return outBuf.Bytes(), errBuf.Bytes(), 0, nil
 	}

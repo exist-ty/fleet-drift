@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **Audit Hardening: PG 16+ Floor, C Locale, Collector & SSH Bounds** (`@maintainer | #10`):
+  - Tightened supported PostgreSQL major version range from `12..20` to `16..20` across `internal/domain/postgres.go`, `internal/collect/profile_guard.go`, and `internal/collect/postgres.go`.
+  - Preserved `systemctl is-active` exit `3` states (`failed`/`activating`/`deactivating`) via `StatusExecutor`, surfacing real exec/timeout errors as `unknown` instead of `inactive`.
+  - Forced stripped `C` locale (`LC_ALL=C`, `LANG=C`, `LANGUAGE=C`) and bounded `stdout`/`stderr` buffers (`16 MiB` / `1 MiB`) in `ExecRunner.Run` and `ExecRunner.RunWithStatus`.
+  - Hardened collectors and config reads: `readRegularNoFollowBounded` for `/etc/fstab`, PostgreSQL confs, PgBouncer configs, and APT dirs (`os.Lstat`); missing `/usr/bin/docker` tolerance in `host_topology`; top-most (last) winner for overmounted `findmnt` targets; vanished-only `docker inspect` stderr tolerance; `isStatNotExist` guard on `nginx` and `pgbouncer` `stat` errors; `root.Stat(".")` TOCTOU re-check and `1 MiB` profile read cap in `profile_guard.go`; metadata-only `parseAptSecurityUpgradables` matching inside `(...)`.
+  - Hardened `SSHRunner` (`-T`, `-n`, `ServerAliveInterval=10`, `ServerAliveCountMax=3`, `ClearAllForwardings=yes`, bounded `32 MiB` stdout / `1 MiB` stderr), deduplicated domains in `app.Check` to prevent duplicate Prometheus series, and updated the `README.md` textfile collector example to write atomically.
+
+- **OSS Workflow Pinning, Strict Release Tag & Doc Clarifications** (`@maintainer | #9`):
+  - Pinned all GitHub Actions in `.github/workflows/{ci,codeql,release}.yml` to exact commit SHAs (`actions/checkout`, `actions/setup-go`, `github/codeql-action/{init,autobuild,analyze}`, `softprops/action-gh-release`).
+  - Restricted `.github/workflows/release.yml` `on.push.tags` to strict semver (`v[0-9]+.[0-9]+.[0-9]+`).
+  - Clarified PgBouncer `userlist.txt` handling in `README.md` and `SECURITY.md`: streamed in memory to compute line count, role names, and SHA-256 digest without storing, returning, or logging credentials; TLS private keys are strictly stat-only.
+- **OSS Repository Polish** (`@maintainer | #8`):
+  - Added community and governance files (`LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, GitHub issue/PR templates, and `.github/dependabot.yml`).
+  - Added GitHub Actions workflows for CodeQL (`.github/workflows/codeql.yml`) and multi-arch release builds (`.github/workflows/release.yml`).
+  - Added synthetic ready-to-run examples under `examples/` (`inventory.yml`, `host-topology.yml`, `profile.yml`, `fleet.yml`, `95-fleet-drift.sudoers`) and upgraded `README.md` with measured metrics, architecture diagram, domain matrix, and sample outputs.
+
 ## 2026-12-27
 
 - **Host Topology `nftables_baseline` & Generic Package Registry Release** (`@maintainer | #6`):

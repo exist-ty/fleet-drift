@@ -461,8 +461,8 @@ func ValidatePostgres(target *PostgresTarget) []ValidationIssue {
 		}
 		seenNames[c.Name] = true
 
-		if c.PGVersion < 12 || c.PGVersion > 20 {
-			add(label, fmt.Sprintf("pg_version %d out of supported range 12..20", c.PGVersion))
+		if c.PGVersion < 16 || c.PGVersion > 20 {
+			add(label, fmt.Sprintf("pg_version %d out of supported range 16..20", c.PGVersion))
 		}
 		if c.Port < 1 || c.Port > 65535 {
 			add(label, fmt.Sprintf("port %d must be in 1..65535", c.Port))

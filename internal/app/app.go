@@ -50,6 +50,16 @@ func Check(ctx context.Context, inv *domain.TargetInventory, runner transport.Ru
 	}
 	if len(domains) == 0 {
 		domains = domain.AllDomains()
+	} else {
+		seen := make(map[domain.Domain]bool, len(domains))
+		unique := make([]domain.Domain, 0, len(domains))
+		for _, d := range domains {
+			if !seen[d] {
+				seen[d] = true
+				unique = append(unique, d)
+			}
+		}
+		domains = unique
 	}
 
 	snap, err := runner.Collect(ctx, domains)

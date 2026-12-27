@@ -18,7 +18,40 @@ const (
 	DefaultCollectorBin = "/usr/local/sbin/fleet-drift"
 	// DefaultSSHTimeout bounds a single remote read-only collect invocation.
 	DefaultSSHTimeout = 60 * time.Second
+	maxSSHStdoutBytes = 32 << 20
+	maxSSHStderrBytes = 1 << 20
 )
+
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	exceeded bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.limit <= 0 {
+		return len(p), nil
+	}
+	rem := b.limit - b.buf.Len()
+	if rem <= 0 {
+		b.exceeded = true
+		return len(p), nil
+	}
+	if len(p) > rem {
+		b.buf.Write(p[:rem])
+		b.exceeded = true
+		return len(p), nil
+	}
+	return b.buf.Write(p)
+}
+
+func (b *limitedBuffer) Bytes() []byte {
+	return b.buf.Bytes()
+}
+
+func (b *limitedBuffer) String() string {
+	return b.buf.String()
+}
 
 var (
 	sshTargetRe    = regexp.MustCompile(`^(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,31}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -114,9 +147,14 @@ func (s *SSHRunner) BuildArgs(domains []domain.Domain) ([]string, error) {
 		domainArg = "all"
 	}
 	args := []string{
+		"-T",
+		"-n",
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "ConnectTimeout=10",
+		"-o", "ServerAliveInterval=10",
+		"-o", "ServerAliveCountMax=3",
+		"-o", "ClearAllForwardings=yes",
 		"--",
 		s.Target,
 		"sudo", "-n", bin, "collect", "--domain", domainArg,
@@ -145,12 +183,18 @@ func (s *SSHRunner) Collect(ctx context.Context, domains []domain.Domain) (*doma
 		stdout, err = s.ExecFn(runCtx, "ssh", args...)
 	} else {
 		cmd := exec.CommandContext(runCtx, "ssh", args...)
-		var errBuf bytes.Buffer
-		cmd.Stderr = &errBuf
-		stdout, err = cmd.Output()
+		outBuf := &limitedBuffer{limit: maxSSHStdoutBytes}
+		errBuf := &limitedBuffer{limit: maxSSHStderrBytes}
+		cmd.Stdout = outBuf
+		cmd.Stderr = errBuf
+		err = cmd.Run()
 		if err != nil {
 			return nil, fmt.Errorf("ssh collect failed: %w (stderr: %s)", err, domain.Redact(strings.TrimSpace(errBuf.String())))
 		}
+		if outBuf.exceeded {
+			return nil, fmt.Errorf("ssh collect stdout exceeded %d bytes", maxSSHStdoutBytes)
+		}
+		stdout = outBuf.Bytes()
 	}
 	if err != nil {
 		return nil, fmt.Errorf("ssh collect failed: %w", err)

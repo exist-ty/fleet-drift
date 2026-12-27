@@ -22,7 +22,7 @@
 - **SSH injection guards**: `transport.SSHRunner` validates the target host alias, canonical collector binary path, and remote `--profile` path (`^/etc/fleet-drift/[A-Za-z0-9._/-]+\.ya?ml$`, rejecting `..` and `//`) and passes `BatchMode=yes`, `StrictHostKeyChecking=yes`, `ConnectTimeout=10`, and `--`.
 - **No container or file secrets**:
   - `docker inspect` uses a hardcoded safe JSON template — `.Config.Env`, `.Mounts`, `.HostConfig.Binds`, and `.Config.Healthcheck.Test` are never collected or accepted.
-  - Sensitive files such as PgBouncer `userlist.txt` and TLS private keys are inspected for metadata/digest policy without reading raw secret contents.
+  - PgBouncer `userlist.txt` is streamed in memory (`O_NONBLOCK`) line-by-line to compute line count, role names, and SHA-256 digest (each line buffer is cleared immediately) without storing, returning, or logging credentials. TLS private keys are strictly stat-only.
   - `server_configs` rejects forbidden secret keys and refuses `server_configs_apply_live: true` / `server_configs_reload_services: true`.
 - **Redaction before output**: `domain.Redact` uses pure RE2 patterns to strip URL credentials, bearer/cloud/VCS/bot tokens, PEM/age private keys, SCRAM hashes, passwords, and inline secret assignments from diffs, errors, and formatted reports.
 - **Strict snapshot decoding**: `FileRunner` and `SSHRunner` decode JSON v1 snapshots with `DisallowUnknownFields()`.

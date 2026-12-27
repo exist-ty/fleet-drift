@@ -23,6 +23,21 @@ func DockerInspectFormat() string {
 	return dockerInspectFormat
 }
 
+func isDockerInspectVanishedOnly(stderr string) bool {
+	matched := false
+	for _, rawLine := range strings.Split(stderr, "\n") {
+		line := strings.TrimSpace(strings.ToLower(rawLine))
+		if line == "" {
+			continue
+		}
+		if !strings.Contains(line, "no such object") && !strings.Contains(line, "no such container") {
+			return false
+		}
+		matched = true
+	}
+	return matched
+}
+
 func collectDocker(ctx context.Context, exec CommandExecutor) (*domain.DockerSnapshot, error) {
 	psOut, err := exec.Run(ctx, "/usr/bin/docker", "ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Status}}")
 	if err != nil {
@@ -53,9 +68,22 @@ func collectDocker(ctx context.Context, exec CommandExecutor) (*domain.DockerSna
 	args := make([]string, 0, 3+len(ids))
 	args = append(args, "inspect", "--format", dockerInspectFormat)
 	args = append(args, ids...)
-	inspOut, err := exec.Run(ctx, "/usr/bin/docker", args...)
-	if err != nil {
-		return nil, fmt.Errorf("docker inspect: %w", err)
+	var inspOut []byte
+	if se, ok := exec.(StatusExecutor); ok {
+		stdout, stderr, rc, runErr := se.RunWithStatus(ctx, "/usr/bin/docker", args...)
+		if runErr != nil {
+			return nil, fmt.Errorf("docker inspect: %w", runErr)
+		}
+		if rc != 0 && !isDockerInspectVanishedOnly(string(stderr)) {
+			return nil, fmt.Errorf("docker inspect failed (rc=%d): %s", rc, domain.Redact(strings.TrimSpace(string(stderr))))
+		}
+		inspOut = stdout
+	} else {
+		var runErr error
+		inspOut, runErr = exec.Run(ctx, "/usr/bin/docker", args...)
+		if runErr != nil {
+			return nil, fmt.Errorf("docker inspect: %w", runErr)
+		}
 	}
 
 	containers := make([]domain.DockerContainerActual, 0, len(ids))

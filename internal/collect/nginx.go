@@ -72,7 +72,10 @@ func collectNginx(ctx context.Context, exec CommandExecutor, prof *Profile) (*do
 	for _, p := range allStatPaths {
 		out, err := exec.Run(ctx, "/usr/bin/stat", "-c", "%F|%a|%U|%G|%n", "--", p)
 		if err != nil {
-			continue
+			if isStatNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("stat %q: %w", p, err)
 		}
 		line := strings.TrimSpace(string(out))
 		parts := strings.SplitN(line, "|", 5)

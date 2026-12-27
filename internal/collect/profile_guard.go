@@ -3,6 +3,7 @@ package collect
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,6 +138,25 @@ func loadProfileWithPolicy(path, baseDir string, expectedUID uint32) (prof *Prof
 		}
 	}()
 
+	// Re-verify the opened root handle to close the Lstat/OpenRoot TOCTOU window.
+	rootInfo, err := root.Stat(".")
+	if err != nil {
+		return nil, fmt.Errorf("stat opened base directory %q: %w", cleanBase, err)
+	}
+	if !rootInfo.IsDir() {
+		return nil, fmt.Errorf("base directory %q must be a real directory", cleanBase)
+	}
+	if rootInfo.Mode().Perm()&0o022 != 0 {
+		return nil, fmt.Errorf("base directory %q must not be group- or world-writable (mode %04o)", cleanBase, rootInfo.Mode().Perm())
+	}
+	rootStat, ok := rootInfo.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil, fmt.Errorf("base directory %q: unable to inspect ownership", cleanBase)
+	}
+	if rootStat.Uid != expectedUID {
+		return nil, fmt.Errorf("base directory %q must be owned by uid %d (got %d)", cleanBase, expectedUID, rootStat.Uid)
+	}
+
 	// Verify every intermediate directory between baseDir and the leaf file is a
 	// real non-symlink directory owned by expectedUID with no group/world write bits.
 	parts := strings.Split(relPath, string(filepath.Separator))
@@ -196,13 +216,16 @@ func loadProfileWithPolicy(path, baseDir string, expectedUID uint32) (prof *Prof
 		return nil, fmt.Errorf("profile %q must be owned by uid %d (got %d)", path, expectedUID, statT.Uid)
 	}
 
-	var buf bytes.Buffer
-	if _, err := buf.ReadFrom(f); err != nil {
+	rawBytes, err := io.ReadAll(io.LimitReader(f, maxServerConfigFileBytes+1))
+	if err != nil {
 		return nil, fmt.Errorf("read profile %q: %w", path, err)
+	}
+	if len(rawBytes) > maxServerConfigFileBytes {
+		return nil, fmt.Errorf("profile %q exceeds %d byte read limit", path, maxServerConfigFileBytes)
 	}
 
 	var parsed Profile
-	dec := yaml.NewDecoder(bytes.NewReader(buf.Bytes()))
+	dec := yaml.NewDecoder(bytes.NewReader(rawBytes))
 	dec.KnownFields(true)
 	if err := dec.Decode(&parsed); err != nil {
 		return nil, fmt.Errorf("parse profile %q: %w", path, err)
@@ -222,7 +245,7 @@ func loadProfileWithPolicy(path, baseDir string, expectedUID uint32) (prof *Prof
 		if !domain.IsValidPGClusterName(c.Name) {
 			return nil, fmt.Errorf("profile %q contains invalid postgres cluster name %q", path, c.Name)
 		}
-		if c.PGVersion < 12 || c.PGVersion > 20 {
+		if c.PGVersion < 16 || c.PGVersion > 20 {
 			return nil, fmt.Errorf("profile %q contains invalid postgres version %d for %q", path, c.PGVersion, c.Name)
 		}
 		if c.Port < 1 || c.Port > 65535 {

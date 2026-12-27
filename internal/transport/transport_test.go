@@ -66,9 +66,14 @@ func TestSSHRunnerRejectsInjection(t *testing.T) {
 		t.Fatalf("unexpected error for valid target: %v", err)
 	}
 	want := []string{
+		"-T",
+		"-n",
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "ConnectTimeout=10",
+		"-o", "ServerAliveInterval=10",
+		"-o", "ServerAliveCountMax=3",
+		"-o", "ClearAllForwardings=yes",
 		"--",
 		"ci-drift@db-01",
 		"sudo", "-n", DefaultCollectorBin, "collect", "--domain", "systemd,pkg", "--profile", "/etc/fleet-drift/hosts/db-01.yaml",

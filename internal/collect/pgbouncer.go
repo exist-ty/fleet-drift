@@ -34,7 +34,7 @@ type pgbouncerFS struct {
 
 func defaultPgBouncerFS() pgbouncerFS {
 	return pgbouncerFS{
-		readFile:         os.ReadFile,
+		readFile:         readRegularNoFollowBounded,
 		readUserlistMeta: readUserlistMetadataOnly,
 	}
 }
@@ -188,8 +188,11 @@ func collectPgBouncerWithFS(ctx context.Context, exec CommandExecutor, prof *Pro
 	for _, p := range statPaths {
 		out, err := exec.Run(ctx, "/usr/bin/stat", "-c", "%F|%a|%U|%G|%n", "--", p)
 		if err != nil {
-			snap.Stats[p] = domain.FileStatMeta{Path: p, Type: "MISSING"}
-			continue
+			if isStatNotExist(err) {
+				snap.Stats[p] = domain.FileStatMeta{Path: p, Type: "MISSING"}
+				continue
+			}
+			return nil, fmt.Errorf("stat %q: %w", p, err)
 		}
 		line := strings.TrimSpace(string(out))
 		fields := strings.SplitN(line, "|", 5)

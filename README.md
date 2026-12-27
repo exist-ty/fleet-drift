@@ -73,7 +73,7 @@ All 9 domains execute concurrently with bounded limits using strictly read-only,
 | `pkg` | `dpkg` versions (list or `map[name]version` `declared_packages`), DEB822 `.sources` repos, `/etc/apt/preferences.d/*` strict pin policy (incl. duplicate-key & `Pin: version 19.*` guards), pending security upgrades | `/usr/bin/dpkg-query -W`, `/usr/bin/apt-get -s -o Debug::NoLocking=1 upgrade`, direct read of APT `.sources` / `preferences.d` |
 | `docker` | Non-secret container metadata only (image, `@sha256:` digest pin, state/status, healthcheck presence, restart policy, memory/swap, CPUs, `pids_limit`, `cgroup_parent`, `oom_score_adj`, `stop_timeout_seconds`); supports `docker:`, `container_caps:`, and `expected_containers:` | `/usr/bin/docker ps -a`, `/usr/bin/docker inspect` (hardcoded safe template; zero `.Config.Env`, `.Mounts`, `.HostConfig.Binds`, or `.Config.Healthcheck.Test`) |
 | `postgres` | Clusters, drop-in settings (PG bool/unit normalization), HBA rules, role configs & grants, `postgresql.auto.conf` override detection, read-only `psql` checks | `/usr/bin/systemctl is-active`, `/usr/sbin/runuser` + `/usr/bin/psql` (read-only fixed SQL), direct read of cluster config files |
-| `pgbouncer` | `[databases]` / `[pgbouncer]` / `pgbouncer_hba.conf`, FD budget checks, stat-only TLS metadata, digest-only `userlist.txt` verification (`O_NONBLOCK`, never reads secret contents) | `/usr/bin/ls`, `/usr/bin/stat`, direct read of non-secret `.ini`/`hba` configs |
+| `pgbouncer` | `[databases]` / `[pgbouncer]` / `pgbouncer_hba.conf`, FD budget checks, stat-only TLS private keys, `userlist.txt` streamed in memory (`O_NONBLOCK`) to compute line count, role names, and SHA-256 digest without storing, returning, or logging credentials | `/usr/bin/ls`, `/usr/bin/stat`, direct read of non-secret `.ini`/`hba` configs |
 | `nginx` | Safe paths & forbidden artifacts (`.htpasswd`, `.key`, `.pem`, `.crt`, `.p12`, `.pfx`, `.bak`), pure-RE2 inline secret scanner, managed-file SHA-256 vs stat-only `external_secret_files`, syntax gate | `/usr/bin/ls`, `/usr/bin/stat`, `/usr/bin/sha256sum`, `/usr/sbin/nginx -t` (via `StatusExecutor`) |
 | `server_configs` | Redis (audit-only + redacted ACL), pgBackRest INI, Prometheus hub YAML + stat-only secrets + `/etc/default/*`, Vector JSON, sysctl (file + live), logrotate, UFW baseline rules, Airflow non-secret env + read-only `slot_pool` counts; rejects forbidden secret keys and `apply_live`/`reload_services: true` | `/usr/bin/ls`, `/usr/bin/stat`, `/usr/sbin/sysctl -n`, `/usr/sbin/ufw status numbered`, `/usr/sbin/runuser` + `/usr/bin/psql` (read-only pool counts) |
 | `caddy` | Managed Caddyfile/fragment owner/group/mode + SHA-256 (rejecting `.key`, `.pem`, `.p12`, `.pfx`, `.bak`, `backup-`, `tls/`), config validation gate, optional public TLS cert expiry | `/usr/bin/stat`, `/usr/bin/sha256sum`, `/usr/bin/caddy validate --config`, `/usr/bin/openssl x509 -noout -enddate` |
@@ -165,8 +165,14 @@ fleet-drift check --fleet examples/fleet.yml --format json
 ### 6. Export Prometheus textfile metrics (`--format prom`)
 
 ```bash
-fleet-drift check --fleet examples/fleet.yml --format prom \
-  > /var/lib/node_exporter/textfile_collector/fleet_drift.prom
+tmp="/var/lib/node_exporter/textfile_collector/fleet_drift.prom.$$"
+trap 'rm -f "$tmp"' EXIT
+fleet-drift check --fleet examples/fleet.yml --format prom > "$tmp"
+rc=$?
+if [ -s "$tmp" ]; then
+  mv "$tmp" /var/lib/node_exporter/textfile_collector/fleet_drift.prom
+fi
+exit "$rc"
 ```
 
 Exported gauge families (single `# HELP` / `# TYPE` header, sorted series):

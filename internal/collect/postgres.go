@@ -46,7 +46,7 @@ func defaultPGFS() pgFS {
 	return pgFS{
 		etcBase:  "/etc/postgresql",
 		readDir:  os.ReadDir,
-		readFile: os.ReadFile,
+		readFile: readRegularNoFollowBounded,
 	}
 }
 
@@ -63,7 +63,7 @@ func collectPostgresWithFS(ctx context.Context, exec CommandExecutor, prof *Prof
 		if !domain.IsValidPGClusterName(cluster.Name) {
 			return nil, fmt.Errorf("invalid postgres cluster name %q", cluster.Name)
 		}
-		if cluster.PGVersion < 12 || cluster.PGVersion > 20 {
+		if cluster.PGVersion < 16 || cluster.PGVersion > 20 {
 			return nil, fmt.Errorf("unsupported postgres version %d for cluster %q", cluster.PGVersion, cluster.Name)
 		}
 		if cluster.Port < 1 || cluster.Port > 65535 {
@@ -86,13 +86,36 @@ func collectPostgresWithFS(ctx context.Context, exec CommandExecutor, prof *Prof
 			Roles:       make(map[string]domain.PGRoleActual),
 		}
 
-		if stateOut, stateErr := exec.Run(ctx, "/usr/bin/systemctl", "is-active", svc); stateErr != nil {
-			actual.ActiveState = strings.TrimSpace(string(stateOut))
-			if actual.ActiveState == "" {
-				actual.ActiveState = "inactive"
+		if se, ok := exec.(StatusExecutor); ok {
+			stateOut, stateStderr, rc, stateErr := se.RunWithStatus(ctx, "/usr/bin/systemctl", "is-active", svc)
+			if stateErr != nil {
+				actual.ActiveState = "unknown"
+				actual.Error = domain.Redact(stateErr.Error())
+			} else {
+				actual.ActiveState = strings.TrimSpace(string(stateOut))
+				if actual.ActiveState == "" {
+					actual.ActiveState = "unknown"
+					if msg := strings.TrimSpace(string(stateStderr)); msg != "" {
+						actual.Error = domain.Redact(fmt.Sprintf("systemctl is-active exit %d: %s", rc, msg))
+					}
+				}
 			}
 		} else {
-			actual.ActiveState = strings.TrimSpace(string(stateOut))
+			stateOut, stateErr := exec.Run(ctx, "/usr/bin/systemctl", "is-active", svc)
+			if stateErr != nil {
+				stateText := strings.TrimSpace(string(stateOut))
+				if stateText == "" || errors.Is(stateErr, context.Canceled) || errors.Is(stateErr, context.DeadlineExceeded) {
+					actual.ActiveState = "unknown"
+					actual.Error = domain.Redact(stateErr.Error())
+				} else {
+					actual.ActiveState = stateText
+				}
+			} else {
+				actual.ActiveState = strings.TrimSpace(string(stateOut))
+				if actual.ActiveState == "" {
+					actual.ActiveState = "unknown"
+				}
+			}
 		}
 
 		etcDir := filepath.Join(fs.etcBase, strconv.Itoa(cluster.PGVersion), cluster.Name)
