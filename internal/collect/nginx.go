@@ -12,7 +12,18 @@ import (
 
 var nginxCollectSHA256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+func defaultConfigFileHasher(path string) (string, error) {
+	return hashRegularFileNoFollow(path, maxAuditedConfigBytes)
+}
+
 func collectNginx(ctx context.Context, exec CommandExecutor, prof *Profile) (*domain.NginxSnapshot, error) {
+	return collectNginxWithHasher(ctx, exec, prof, defaultConfigFileHasher)
+}
+
+func collectNginxWithHasher(ctx context.Context, exec CommandExecutor, prof *Profile, hashFile func(string) (string, error)) (*domain.NginxSnapshot, error) {
+	if hashFile == nil {
+		hashFile = defaultConfigFileHasher
+	}
 	snap := &domain.NginxSnapshot{
 		Files: make(map[string]domain.NginxFileActual),
 	}
@@ -91,24 +102,26 @@ func collectNginx(ctx context.Context, exec CommandExecutor, prof *Profile) (*do
 		}
 	}
 
-	// 3. sha256sum for regular managed non-secret files ONLY (NEVER external_secret_files or non-regular files).
+	// 3. In-process streaming SHA-256 (O_NOFOLLOW|O_NONBLOCK) for regular managed non-secret files ONLY
+	// (NEVER external_secret_files or non-regular files; closes the stat -> sha256sum TOCTOU window).
 	for _, p := range managedPaths {
 		entry, exists := snap.Files[p]
 		if !exists {
 			continue
 		}
 		if fileTypes[p] != "regular file" {
-			return nil, fmt.Errorf("refusing sha256sum on non-regular nginx managed path %q (type=%q)", p, fileTypes[p])
+			return nil, fmt.Errorf("refusing sha256 on non-regular nginx managed path %q (type=%q)", p, fileTypes[p])
 		}
-		out, err := exec.Run(ctx, "/usr/bin/sha256sum", "--", p)
+		digest, err := hashFile(p)
 		if err != nil {
-			return nil, fmt.Errorf("sha256sum %q: %w", p, err)
+			return nil, fmt.Errorf("hash nginx managed file %q: %w", p, err)
 		}
-		fields := strings.Fields(string(out))
-		if len(fields) >= 1 && nginxCollectSHA256Re.MatchString(strings.ToLower(fields[0])) {
-			entry.SHA256 = strings.ToLower(fields[0])
-			snap.Files[p] = entry
+		norm := strings.ToLower(strings.TrimSpace(digest))
+		if !nginxCollectSHA256Re.MatchString(norm) {
+			return nil, fmt.Errorf("invalid sha256 digest for nginx managed file %q", p)
 		}
+		entry.SHA256 = norm
+		snap.Files[p] = entry
 	}
 
 	// 4. nginx -t syntax check (records non-zero rc without failing the entire snapshot).

@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## v0.4.0 — 2026-12-27
+
+- **Wave B — `systemd`, `docker`, `pkg` Parity & In-Process SHA-256** (`@maintainer | #7`):
+  - Extended `systemd` (`internal/domain/systemd.go`, `internal/collect/systemd.go`, `internal/inventory/loader.go`) with slice `MemoryLow`, unit `LoadState`/`UnitFileState`/`OnFailure`/`Nice`/`StateDirectory`/non-sensitive `Environment` (sensitive keys rejected by `ValidateSystemd`; collected `Environment=` values always redacted), and timer `OnCalendar`/`Persistent`/`RandomizedDelaySec`/`OnBootSec`/`OnUnitActiveSec` parsing (`TimersCalendar`/`TimersMonotonic`).
+  - Extended `docker` (`internal/domain/docker.go`, `internal/collect/docker.go`, `internal/inventory/loader.go`) with `image_prefix`, `min_memory_bytes`, redacted Docker-29-safe `healthcheck_test` / `healthcheck_substring` matching, and `sandbox_invariants` (`require_memory_limit_on_running`, `uncapped_running_allowlist`, `expected_exited_rollback_containers`, `exited_rollback_retain_until`) via `CompareDockerAt`.
+  - Extended `pkg` (`internal/domain/pkg.go`, `internal/collect/pkg.go`, `internal/inventory/loader.go`) with `/usr/bin/apt-mark showmanual` (`manual_packages` exact set diff), `/usr/bin/uname -r` (`kernel_waiver` expiry checks), and `max_pending_security_updates` budget checks via `ComparePkgAt`.
+  - Replaced external `/usr/bin/sha256sum` invocations in `internal/collect/nginx.go` and `internal/collect/caddy.go` with injectable in-process streaming `hashRegularFileNoFollow` (`O_NOFOLLOW|O_NONBLOCK`), closing the `stat -> sha256sum` TOCTOU window.
+  - Updated `README.md` (10 domains, `--fleet-timeout`, `DomainErrors`, `v0.4.0` highlights, measured `5.0M` binary size and `172` passed tests) and security/architecture docs for redacted `healthcheck_test`.
+
+- **Wave A — `files` Domain, Per-Domain Error Isolation & `--fleet-timeout`** (`@maintainer | #7`):
+  - Added 10th domain `files` (`internal/domain/files.go`, `internal/collect/files.go`, `internal/inventory/loader.go`) covering `audited_files` (presence/type/owner/group/mode/SHA-256/canonical JSON/INI without dumping raw contents), `absent_paths`, `declared_binaries` (regular + executable + owner + non-group/world-writable checks plus strict `IsAllowedVersionArgs` allowlist `{"--version","-v","-V","version"}`), and `backup_freshness` (newest matching regular file age + optional `.sha256` sidecar).
+  - Added streaming `O_NOFOLLOW|O_NONBLOCK` `hashRegularFileNoFollow` (`1 MiB` configs, `256 MiB` binaries), strict `profile_guard.go` validation for `files:`, and `encoding/json` in `TestDomainPackagePurity` stdlib allowlist.
+  - Replaced `errgroup.WithContext` in `Collector.Collect` with bounded concurrent goroutines isolating failures per domain in `Snapshot.DomainErrors`; `app.Check` emits `SyncUnknown`/`HealthDegraded` `collector/collect/failed` diffs instead of aborting healthy sibling domains (and `DomainResult.ComputeStatus` / `Report.ComputeTotals` preserve `SyncUnknown` without inflating concrete drift).
+  - Added `--fleet-timeout` (default `5m`) on `check --fleet` while keeping `--timeout` (`90s`) as per-host default, and updated `CheckFleet` to return partial `FleetReport` results with `SyncUnknown`/`HealthUnknown` on unfinished hosts when the fleet deadline expires.
 
 - **Audit Hardening: PG 16+ Floor, C Locale, Collector & SSH Bounds** (`@maintainer | #10`):
   - Tightened supported PostgreSQL major version range from `12..20` to `16..20` across `internal/domain/postgres.go`, `internal/collect/profile_guard.go`, and `internal/collect/postgres.go`.

@@ -391,27 +391,21 @@ func TestCollectorConcurrentCancelAndDedup(t *testing.T) {
 		}
 	})
 
-	// 2. An error in one domain cancels gCtx for sibling domains and returns the error.
-	t.Run("error_cancels_sibling", func(t *testing.T) {
+	// 2. An error in one domain is isolated in DomainErrors without canceling sibling domains.
+	t.Run("error_isolated_per_domain", func(t *testing.T) {
 		siblingSawCancel := make(chan bool, 1)
 		siblingReady := make(chan struct{})
 		fx := &fakeExec{
 			outputs: map[string]string{
-				"/usr/bin/dpkg-query -W": "nginx\t1.30\tinstall ok installed\n",
-				"/usr/bin/apt-get -s":    "",
+				"/usr/bin/systemctl --failed": "",
 			},
 			errs: map[string]error{
-				"/usr/bin/docker ps": errors.New("docker unavailable"),
+				"/usr/bin/docker ps": errors.New("docker unavailable postgres://u:LeakDomErr99@db/main"),
 			},
 			onRun: func(ctx context.Context, key string) {
 				if key == "/usr/bin/systemctl --failed" {
 					close(siblingReady)
-					select {
-					case <-ctx.Done():
-						siblingSawCancel <- true
-					case <-time.After(3 * time.Second):
-						siblingSawCancel <- false
-					}
+					siblingSawCancel <- (ctx.Err() != nil)
 				}
 				if key == "/usr/bin/docker ps" {
 					<-siblingReady
@@ -421,11 +415,38 @@ func TestCollectorConcurrentCancelAndDedup(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := (&Collector{Exec: fx, Profile: &Profile{}}).Collect(ctx, []domain.Domain{domain.DomainSystemd, domain.DomainDocker}); err == nil {
-			t.Fatalf("expected error from docker domain")
+		snap, err := (&Collector{Exec: fx, Profile: &Profile{}}).Collect(ctx, []domain.Domain{domain.DomainSystemd, domain.DomainDocker})
+		if err != nil {
+			t.Fatalf("expected partial snapshot with DomainErrors, got error: %v", err)
 		}
-		if !<-siblingSawCancel {
-			t.Fatalf("sibling domain context was not canceled on peer error")
+		if <-siblingSawCancel {
+			t.Fatalf("sibling domain context was canceled on peer error")
+		}
+		if snap.Systemd == nil {
+			t.Fatalf("expected healthy sibling systemd snapshot populated")
+		}
+		if snap.Docker != nil {
+			t.Fatalf("expected failed docker snapshot to remain nil")
+		}
+		domErr := snap.DomainErrors[domain.DomainDocker]
+		if domErr == "" {
+			t.Fatalf("expected DomainErrors[docker] populated, got %+v", snap.DomainErrors)
+		}
+		if strings.Contains(domErr, "LeakDomErr99") {
+			t.Fatalf("DomainErrors leaked secret: %s", domErr)
+		}
+	})
+
+	// 2b. When ALL requested domains fail, Collect returns an error.
+	t.Run("all_domains_fail_returns_error", func(t *testing.T) {
+		fx := &fakeExec{
+			errs: map[string]error{
+				"/usr/bin/docker ps":          errors.New("docker down"),
+				"/usr/bin/systemctl --failed": errors.New("systemd down"),
+			},
+		}
+		if _, err := (&Collector{Exec: fx, Profile: &Profile{}}).Collect(context.Background(), []domain.Domain{domain.DomainSystemd, domain.DomainDocker}); err == nil {
+			t.Fatalf("expected error when all requested domains fail")
 		}
 	})
 
@@ -470,41 +491,80 @@ func TestDockerInspectFormatMissingOptionalKeys(t *testing.T) {
 		t.Fatalf("parse DockerInspectFormat: %v", err)
 	}
 
-	// Simulate Docker 29 map[string]any payload where Health, StopTimeout, PidsLimit,
+	// Simulate Docker 29 map[string]any payload where Health, Healthcheck, StopTimeout, PidsLimit,
 	// MemorySwap, CgroupParent, and OomScoreAdj keys are all absent.
-	payload := map[string]any{
-		"Id":   "1234567890abcdef",
-		"Name": "/app-1",
-		"Config": map[string]any{
-			"Image": "nginx:1.30@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	basePayload := func(cfg map[string]any) map[string]any {
+		return map[string]any{
+			"Id":     "1234567890abcdef",
+			"Name":   "/app-1",
+			"Config": cfg,
+			"State": map[string]any{
+				"Status": "running",
+			},
+			"HostConfig": map[string]any{
+				"RestartPolicy": map[string]any{"Name": "unless-stopped"},
+				"Memory":        int64(536870912),
+				"NanoCpus":      int64(0),
+			},
+		}
+	}
+
+	cases := []struct {
+		name   string
+		cfg    map[string]any
+		wantHC string
+	}{
+		{
+			name: "missing_healthcheck",
+			cfg: map[string]any{
+				"Image": "nginx:1.30@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			},
+			wantHC: "",
 		},
-		"State": map[string]any{
-			"Status": "running",
+		{
+			name: "healthcheck_without_test",
+			cfg: map[string]any{
+				"Image":       "nginx:1.30@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				"Healthcheck": map[string]any{"Interval": int64(30000000000)},
+			},
+			wantHC: "",
 		},
-		"HostConfig": map[string]any{
-			"RestartPolicy": map[string]any{"Name": "unless-stopped"},
-			"Memory":        int64(536870912),
-			"NanoCpus":      int64(0),
+		{
+			name: "healthcheck_with_test",
+			cfg: map[string]any{
+				"Image": "nginx:1.30@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				"Healthcheck": map[string]any{
+					"Test": []string{"CMD", "curl", "-f", "http://localhost"},
+				},
+			},
+			wantHC: "CMD curl -f http://localhost",
 		},
 	}
 
-	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, payload); err != nil {
-		t.Fatalf("execute template with missing optional keys: %v", err)
-	}
-
-	var actual domain.DockerContainerActual
-	dec := json.NewDecoder(&buf)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&actual); err != nil {
-		t.Fatalf("decode rendered JSON: %v (raw: %s)", err, buf.String())
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		t.Fatalf("unexpected trailing data in rendered JSON")
-	}
-	if actual.Health != "" || actual.PidsLimit != nil || actual.StopTimeoutSeconds != nil || actual.MemoryBytes != 536870912 {
-		t.Fatalf("unexpected decoded values: %+v", actual)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := tmpl.Execute(&buf, basePayload(tc.cfg)); err != nil {
+				t.Fatalf("execute template: %v", err)
+			}
+			var raw dockerInspectRaw
+			dec := json.NewDecoder(&buf)
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&raw); err != nil {
+				t.Fatalf("decode rendered JSON: %v (raw: %s)", err, buf.String())
+			}
+			var trailing any
+			if err := dec.Decode(&trailing); err != io.EOF {
+				t.Fatalf("unexpected trailing data in rendered JSON")
+			}
+			gotHC, err := decodeHealthcheckTest(raw.HealthcheckTest)
+			if err != nil {
+				t.Fatalf("decodeHealthcheckTest: %v", err)
+			}
+			if raw.Health != "" || raw.PidsLimit != nil || raw.StopTimeoutSeconds != nil || raw.MemoryBytes != 536870912 || gotHC != tc.wantHC {
+				t.Fatalf("unexpected decoded values: raw=%+v hc=%q wantHC=%q", raw, gotHC, tc.wantHC)
+			}
+		})
 	}
 }
 

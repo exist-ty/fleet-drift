@@ -53,5 +53,13 @@ func collectSystemd(ctx context.Context, exec CommandExecutor, prof *Profile) (*
 		return nil, fmt.Errorf("systemctl show: %w", err)
 	}
 	snap.Units = domain.ParseSystemctlShow(string(showOut))
+	for i := range snap.Units {
+		if rawEnv, ok := snap.Units[i].Properties["Environment"]; ok && rawEnv != "" {
+			snap.Units[i].Properties["Environment"] = domain.RedactSystemdEnvironment(rawEnv)
+		}
+		if rawOnFail, ok := snap.Units[i].Properties["OnFailure"]; ok && rawOnFail != "" {
+			snap.Units[i].Properties["OnFailure"] = domain.Redact(rawOnFail)
+		}
+	}
 	return snap, nil
 }

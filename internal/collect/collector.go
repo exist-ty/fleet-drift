@@ -8,12 +8,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
+	"sync"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 
 	"github.com/exist-ty/fleet-drift/internal/domain"
 	"github.com/exist-ty/fleet-drift/internal/transport"
@@ -21,7 +22,7 @@ import (
 
 const (
 	defaultCommandTimeout   = 30 * time.Second
-	maxConcurrentCollectors = 9
+	maxConcurrentCollectors = 10
 	maxCommandStdoutBytes   = 16 << 20
 	maxCommandStderrBytes   = 1 << 20
 )
@@ -165,7 +166,8 @@ func dedupDomains(domains []domain.Domain) []domain.Domain {
 }
 
 // Collect executes read-only collectors concurrently for the requested domains and returns a Snapshot.
-// Each domain writes to its own dedicated local pointer; a single domain error cancels sibling commands.
+// Each domain writes to its own dedicated local pointer; errors are isolated per domain in DomainErrors
+// so healthy sibling domains complete unless every requested domain fails.
 func (c *Collector) Collect(ctx context.Context, domains []domain.Domain) (*domain.Snapshot, error) {
 	if len(domains) == 0 {
 		return nil, fmt.Errorf("at least one domain is required")
@@ -200,80 +202,143 @@ func (c *Collector) Collect(ctx context.Context, domains []domain.Domain) (*doma
 		nx *domain.NginxSnapshot
 		sc *domain.ServerConfigsSnapshot
 		cd *domain.CaddySnapshot
+		fl *domain.FilesSnapshot
+
+		mu           sync.Mutex
+		domainErrors = make(map[domain.Domain]string)
+		succeeded    int
+		wg           sync.WaitGroup
 	)
 
-	g, gCtx := errgroup.WithContext(ctx)
-	g.SetLimit(maxConcurrentCollectors)
+	recordErr := func(d domain.Domain, dErr error) {
+		mu.Lock()
+		domainErrors[d] = domain.Redact(dErr.Error())
+		mu.Unlock()
+	}
+	recordOK := func() {
+		mu.Lock()
+		succeeded++
+		mu.Unlock()
+	}
+
+	sem := make(chan struct{}, maxConcurrentCollectors)
 
 	for _, dom := range uniqueDomains {
 		d := dom
-		g.Go(func() error {
-			if err := gCtx.Err(); err != nil {
-				return err
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				recordErr(d, ctx.Err())
+				return
 			}
+			defer func() { <-sem }()
+
+			if err := ctx.Err(); err != nil {
+				recordErr(d, err)
+				return
+			}
+
+			var dErr error
 			switch d {
 			case domain.DomainHostTopology:
-				res, err := collectHostTopology(gCtx, exec, prof)
+				res, err := collectHostTopology(ctx, exec, prof)
 				if err != nil {
-					return fmt.Errorf("collect host_topology: %w", err)
+					dErr = fmt.Errorf("collect host_topology: %w", err)
+				} else {
+					ht = res
 				}
-				ht = res
 			case domain.DomainSystemd:
-				res, err := collectSystemd(gCtx, exec, prof)
+				res, err := collectSystemd(ctx, exec, prof)
 				if err != nil {
-					return fmt.Errorf("collect systemd: %w", err)
+					dErr = fmt.Errorf("collect systemd: %w", err)
+				} else {
+					sd = res
 				}
-				sd = res
 			case domain.DomainPkg:
-				res, err := collectPkg(gCtx, exec)
+				res, err := collectPkg(ctx, exec)
 				if err != nil {
-					return fmt.Errorf("collect pkg: %w", err)
+					dErr = fmt.Errorf("collect pkg: %w", err)
+				} else {
+					pk = res
 				}
-				pk = res
 			case domain.DomainDocker:
-				res, err := collectDocker(gCtx, exec)
+				res, err := collectDocker(ctx, exec)
 				if err != nil {
-					return fmt.Errorf("collect docker: %w", err)
+					dErr = fmt.Errorf("collect docker: %w", err)
+				} else {
+					dk = res
 				}
-				dk = res
 			case domain.DomainPostgres:
-				res, err := collectPostgres(gCtx, exec, prof)
+				res, err := collectPostgres(ctx, exec, prof)
 				if err != nil {
-					return fmt.Errorf("collect postgres: %w", err)
+					dErr = fmt.Errorf("collect postgres: %w", err)
+				} else {
+					pg = res
 				}
-				pg = res
 			case domain.DomainPgBouncer:
-				res, err := collectPgBouncer(gCtx, exec, prof)
+				res, err := collectPgBouncer(ctx, exec, prof)
 				if err != nil {
-					return fmt.Errorf("collect pgbouncer: %w", err)
+					dErr = fmt.Errorf("collect pgbouncer: %w", err)
+				} else {
+					pb = res
 				}
-				pb = res
 			case domain.DomainNginx:
-				res, err := collectNginx(gCtx, exec, prof)
+				res, err := collectNginx(ctx, exec, prof)
 				if err != nil {
-					return fmt.Errorf("collect nginx: %w", err)
+					dErr = fmt.Errorf("collect nginx: %w", err)
+				} else {
+					nx = res
 				}
-				nx = res
 			case domain.DomainServerConfigs:
-				res, err := collectServerConfigs(gCtx, exec, prof)
+				res, err := collectServerConfigs(ctx, exec, prof)
 				if err != nil {
-					return fmt.Errorf("collect server_configs: %w", err)
+					dErr = fmt.Errorf("collect server_configs: %w", err)
+				} else {
+					sc = res
 				}
-				sc = res
 			case domain.DomainCaddy:
-				res, err := collectCaddy(gCtx, exec, prof, now)
+				res, err := collectCaddy(ctx, exec, prof, now)
 				if err != nil {
-					return fmt.Errorf("collect caddy: %w", err)
+					dErr = fmt.Errorf("collect caddy: %w", err)
+				} else {
+					cd = res
 				}
-				cd = res
+			case domain.DomainFiles:
+				res, err := collectFiles(ctx, exec, prof, now)
+				if err != nil {
+					dErr = fmt.Errorf("collect files: %w", err)
+				} else {
+					fl = res
+				}
 			default:
-				return fmt.Errorf("unsupported domain %q", d)
+				dErr = fmt.Errorf("unsupported domain %q", d)
 			}
-			return nil
-		})
+			if dErr != nil {
+				recordErr(d, dErr)
+				return
+			}
+			recordOK()
+		}()
 	}
-	if err := g.Wait(); err != nil {
-		return nil, err
+	wg.Wait()
+
+	if succeeded == 0 {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		keys := slices.Sorted(maps.Keys(domainErrors))
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, domainErrors[k])
+		}
+		return nil, fmt.Errorf("all domains failed: %s", strings.Join(parts, "; "))
+	}
+
+	if len(domainErrors) == 0 {
+		domainErrors = nil
 	}
 
 	return &domain.Snapshot{
@@ -290,5 +355,7 @@ func (c *Collector) Collect(ctx context.Context, domains []domain.Domain) (*doma
 		Nginx:         nx,
 		ServerConfigs: sc,
 		Caddy:         cd,
+		Files:         fl,
+		DomainErrors:  domainErrors,
 	}, nil
 }

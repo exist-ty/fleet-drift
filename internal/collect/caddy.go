@@ -13,6 +13,13 @@ import (
 var caddyCollectSHA256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func collectCaddy(ctx context.Context, exec CommandExecutor, prof *Profile, now func() time.Time) (*domain.CaddySnapshot, error) {
+	return collectCaddyWithHasher(ctx, exec, prof, now, defaultConfigFileHasher)
+}
+
+func collectCaddyWithHasher(ctx context.Context, exec CommandExecutor, prof *Profile, now func() time.Time, hashFile func(string) (string, error)) (*domain.CaddySnapshot, error) {
+	if hashFile == nil {
+		hashFile = defaultConfigFileHasher
+	}
 	snap := &domain.CaddySnapshot{
 		Files:    make(map[string]domain.CaddyFileActual),
 		TLSCerts: make(map[string]domain.TLSCertActual),
@@ -32,7 +39,8 @@ func collectCaddy(ctx context.Context, exec CommandExecutor, prof *Profile, now 
 		}
 	}
 
-	// 1. Validate managed paths and collect stat metadata + sha256sum ONLY on verified regular non-secret files.
+	// 1. Validate managed paths and collect stat metadata + in-process streaming SHA-256 (O_NOFOLLOW|O_NONBLOCK)
+	// ONLY on verified regular non-secret files (closes the stat -> sha256sum TOCTOU window).
 	fileTypes := make(map[string]string, len(cfg.ManagedFiles))
 	for _, p := range cfg.ManagedFiles {
 		if !isCanonicalAbs(p) {
@@ -68,17 +76,18 @@ func collectCaddy(ctx context.Context, exec CommandExecutor, prof *Profile, now 
 			continue
 		}
 		if fileTypes[p] != "regular file" {
-			return nil, fmt.Errorf("refusing sha256sum on non-regular caddy managed path %q (type=%q)", p, fileTypes[p])
+			return nil, fmt.Errorf("refusing sha256 on non-regular caddy managed path %q (type=%q)", p, fileTypes[p])
 		}
-		out, err := exec.Run(ctx, "/usr/bin/sha256sum", "--", p)
+		digest, err := hashFile(p)
 		if err != nil {
-			return nil, fmt.Errorf("sha256sum %q: %w", p, err)
+			return nil, fmt.Errorf("hash caddy managed file %q: %w", p, err)
 		}
-		fields := strings.Fields(string(out))
-		if len(fields) >= 1 && caddyCollectSHA256Re.MatchString(strings.ToLower(fields[0])) {
-			entry.SHA256 = strings.ToLower(fields[0])
-			snap.Files[p] = entry
+		norm := strings.ToLower(strings.TrimSpace(digest))
+		if !caddyCollectSHA256Re.MatchString(norm) {
+			return nil, fmt.Errorf("invalid sha256 digest for caddy managed file %q", p)
 		}
+		entry.SHA256 = norm
+		snap.Files[p] = entry
 	}
 
 	// 2. caddy validate --config <mainConfig> (records non-zero exit code without failing snapshot).

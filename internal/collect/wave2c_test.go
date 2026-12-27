@@ -252,8 +252,6 @@ func TestCaddyCollectorSafetyAndValidateFailure(t *testing.T) {
 			switch name {
 			case "/usr/bin/stat":
 				return []byte("regular file|644|root|root|" + args[len(args)-1] + "\n"), nil
-			case "/usr/bin/sha256sum":
-				return []byte(sha + "  " + args[len(args)-1] + "\n"), nil
 			case "/usr/bin/openssl":
 				for _, a := range args {
 					if a == "-text" {
@@ -268,13 +266,13 @@ func TestCaddyCollectorSafetyAndValidateFailure(t *testing.T) {
 			return nil, []byte("Error: invalid Caddyfile"), 1, nil
 		},
 	}
-	snap, err := collectCaddy(context.Background(), execOK, &Profile{
+	snap, err := collectCaddyWithHasher(context.Background(), execOK, &Profile{
 		Caddy: &CaddyProfile{
 			MainConfig:   "/srv/caddy/Caddyfile",
 			ManagedFiles: []string{"/srv/caddy/Caddyfile"},
 			TLSCerts:     []string{"/etc/ssl/certs/edge.crt"},
 		},
-	}, now)
+	}, now, func(string) (string, error) { return sha, nil })
 	if err != nil {
 		t.Fatalf("collectCaddy: %v", err)
 	}

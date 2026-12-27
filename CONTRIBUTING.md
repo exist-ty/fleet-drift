@@ -47,7 +47,7 @@ Dependencies point strictly inward toward `internal/domain`:
 
 - `internal/domain` must remain pure stdlib — no `os`, `os/exec`, `net`, `syscall`, `gopkg.in/yaml.v3`, or `golang.org/x/sync/errgroup`. `TestDomainPackagePurity` enforces this with `go/parser`.
 - `internal/collect` runs external commands strictly via `exec.CommandContext(ctx, absBinary, fixedArgs...)` with explicit timeouts. Never invoke a shell (`sh -c`).
-- Never collect or print secrets (no `.Config.Env`, `.Mounts`, `.HostConfig.Binds`, `.Config.Healthcheck.Test`, private keys, or credentials). Route all errors and formatted outputs through `domain.Redact`.
+- Never collect or print secrets (no `.Config.Env`, `.Mounts`, `.HostConfig.Binds`, private keys, or credentials). Route all errors, healthcheck test strings, systemd `Environment=` values, and formatted outputs through `domain.Redact`.
 - Preserve deterministic output ordering across text, JSON v1, and Prometheus exposition formats.
 
 ## Adding a New Domain Checklist

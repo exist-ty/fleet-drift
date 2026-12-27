@@ -69,6 +69,37 @@ type CaddyProfile struct {
 	TLSCerts     []string `yaml:"tls_certs"`
 }
 
+// AuditedFileProfile configures one audited config file collected without dumping raw contents.
+type AuditedFileProfile struct {
+	Path      string `yaml:"path"`
+	Hash      bool   `yaml:"hash"`
+	ParseJSON bool   `yaml:"parse_json"`
+	ParseINI  bool   `yaml:"parse_ini"`
+}
+
+// DeclaredBinaryProfile configures one declared binary checked for metadata, optional hash, and allowlisted version args.
+type DeclaredBinaryProfile struct {
+	Path        string   `yaml:"path"`
+	Hash        bool     `yaml:"hash"`
+	VersionArgs []string `yaml:"version_args"`
+}
+
+// BackupFreshnessProfile configures one backup directory freshness check.
+type BackupFreshnessProfile struct {
+	Name                 string `yaml:"name"`
+	Dir                  string `yaml:"dir"`
+	Glob                 string `yaml:"glob"`
+	RequireSHA256Sidecar bool   `yaml:"require_sha256_sidecar"`
+}
+
+// FilesProfile configures read-only files domain inspections.
+type FilesProfile struct {
+	AuditedFiles     []AuditedFileProfile     `yaml:"audited_files"`
+	AbsentPaths      []string                 `yaml:"absent_paths"`
+	DeclaredBinaries []DeclaredBinaryProfile  `yaml:"declared_binaries"`
+	BackupFreshness  []BackupFreshnessProfile `yaml:"backup_freshness"`
+}
+
 // Profile configures which units/filters the read-only host collector probes.
 type Profile struct {
 	LANIPs                 []string                 `yaml:"lan_ips"`
@@ -82,6 +113,7 @@ type Profile struct {
 	Nginx                  *NginxProfile            `yaml:"nginx"`
 	ServerConfigs          *ServerConfigsProfile    `yaml:"server_configs"`
 	Caddy                  *CaddyProfile            `yaml:"caddy"`
+	Files                  *FilesProfile            `yaml:"files"`
 }
 
 // LoadProfile reads and validates a collector profile under DefaultProfileBaseDir,
@@ -367,6 +399,57 @@ func loadProfileWithPolicy(path, baseDir string, expectedUID uint32) (prof *Prof
 			}
 			if reason := domain.CaddyForbiddenCertKeyReason(p); reason != "" {
 				return nil, fmt.Errorf("profile %q forbids caddy.tls_certs path %q (%s)", path, p, reason)
+			}
+		}
+	}
+	if fl := parsed.Files; fl != nil {
+		seenAudited := make(map[string]bool, len(fl.AuditedFiles))
+		for _, af := range fl.AuditedFiles {
+			if !isCanonicalAbs(af.Path) {
+				return nil, fmt.Errorf("profile %q contains invalid files.audited_files path %q", path, af.Path)
+			}
+			if seenAudited[af.Path] {
+				return nil, fmt.Errorf("profile %q contains duplicate files.audited_files path %q", path, af.Path)
+			}
+			seenAudited[af.Path] = true
+		}
+		seenAbsent := make(map[string]bool, len(fl.AbsentPaths))
+		for _, p := range fl.AbsentPaths {
+			if !isCanonicalAbs(p) {
+				return nil, fmt.Errorf("profile %q contains invalid files.absent_paths path %q", path, p)
+			}
+			if seenAbsent[p] {
+				return nil, fmt.Errorf("profile %q contains duplicate files.absent_paths path %q", path, p)
+			}
+			seenAbsent[p] = true
+		}
+		seenBins := make(map[string]bool, len(fl.DeclaredBinaries))
+		for _, bin := range fl.DeclaredBinaries {
+			if !isCanonicalAbs(bin.Path) {
+				return nil, fmt.Errorf("profile %q contains invalid files.declared_binaries path %q", path, bin.Path)
+			}
+			if seenBins[bin.Path] {
+				return nil, fmt.Errorf("profile %q contains duplicate files.declared_binaries path %q", path, bin.Path)
+			}
+			seenBins[bin.Path] = true
+			if len(bin.VersionArgs) > 0 && !domain.IsAllowedVersionArgs(bin.VersionArgs) {
+				return nil, fmt.Errorf("profile %q contains disallowed files.declared_binaries version_args %v for %q", path, bin.VersionArgs, bin.Path)
+			}
+		}
+		seenBackups := make(map[string]bool, len(fl.BackupFreshness))
+		for _, bf := range fl.BackupFreshness {
+			if strings.TrimSpace(bf.Name) == "" {
+				return nil, fmt.Errorf("profile %q contains empty files.backup_freshness name", path)
+			}
+			if seenBackups[bf.Name] {
+				return nil, fmt.Errorf("profile %q contains duplicate files.backup_freshness name %q", path, bf.Name)
+			}
+			seenBackups[bf.Name] = true
+			if !isCanonicalAbs(bf.Dir) {
+				return nil, fmt.Errorf("profile %q contains invalid files.backup_freshness dir %q", path, bf.Dir)
+			}
+			if !domain.IsSafeFileGlob(bf.Glob) {
+				return nil, fmt.Errorf("profile %q contains invalid files.backup_freshness glob %q", path, bf.Glob)
 			}
 		}
 	}

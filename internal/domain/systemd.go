@@ -19,16 +19,26 @@ var (
 // SystemdShowProperties is the fixed property list passed to `systemctl show`.
 var SystemdShowProperties = []string{
 	"LoadState",
+	"UnitFileState",
 	"ActiveState",
 	"SubState",
+	"OnFailure",
 	"Slice",
 	"CPUWeight",
 	"IOWeight",
+	"MemoryLow",
 	"MemoryHigh",
 	"MemoryMax",
 	"MemorySwapMax",
 	"TasksMax",
 	"TimeoutStopUSec",
+	"Nice",
+	"StateDirectory",
+	"Environment",
+	"Persistent",
+	"RandomizedDelayUSec",
+	"TimersCalendar",
+	"TimersMonotonic",
 	"CPUAccounting",
 	"IOAccounting",
 	"MemoryAccounting",
@@ -125,6 +135,7 @@ type SystemdSlice struct {
 	Name             string `json:"name"`
 	CPUWeight        int    `json:"cpu_weight,omitempty"`
 	IOWeight         int    `json:"io_weight,omitempty"`
+	MemoryLow        string `json:"memory_low,omitempty"`
 	MemoryHigh       string `json:"memory_high,omitempty"`
 	MemoryMax        string `json:"memory_max,omitempty"`
 	MemorySwapMax    string `json:"memory_swap_max,omitempty"`
@@ -135,33 +146,44 @@ type SystemdSlice struct {
 
 // SystemdUnit describes a declarative systemd unit baseline.
 type SystemdUnit struct {
-	Name                    string `json:"name"`
-	Slice                   string `json:"slice,omitempty"`
-	ManageSlice             *bool  `json:"manage_slice,omitempty"`
-	ManageRestart           *bool  `json:"manage_restart,omitempty"`
-	ManageNoNewPrivileges   *bool  `json:"manage_no_new_privileges,omitempty"`
-	CPUWeight               int    `json:"cpu_weight,omitempty"`
-	IOWeight                int    `json:"io_weight,omitempty"`
-	MemoryHigh              string `json:"memory_high,omitempty"`
-	MemoryMax               string `json:"memory_max,omitempty"`
-	MemorySwapMax           string `json:"memory_swap_max,omitempty"`
-	TasksMax                int    `json:"tasks_max,omitempty"`
-	TimeoutStopSec          string `json:"timeout_stop_sec,omitempty"`
-	Restart                 string `json:"restart,omitempty"`
-	ActiveState             string `json:"active_state,omitempty"`
-	SubState                string `json:"sub_state,omitempty"`
-	NoNewPrivileges         *bool  `json:"no_new_privileges,omitempty"`
-	SecurityProfile         string `json:"security_profile,omitempty"`
-	PrivateDevices          *bool  `json:"private_devices,omitempty"`
-	ProtectKernelTunables   *bool  `json:"protect_kernel_tunables,omitempty"`
-	ProtectKernelModules    *bool  `json:"protect_kernel_modules,omitempty"`
-	ProtectKernelLogs       *bool  `json:"protect_kernel_logs,omitempty"`
-	ProtectClock            *bool  `json:"protect_clock,omitempty"`
-	ProtectHostname         *bool  `json:"protect_hostname,omitempty"`
-	RestrictRealtime        *bool  `json:"restrict_realtime,omitempty"`
-	LockPersonality         *bool  `json:"lock_personality,omitempty"`
-	SystemCallArchitectures string `json:"system_call_architectures,omitempty"`
-	RestrictAddressFamilies string `json:"restrict_address_families,omitempty"`
+	Name                    string            `json:"name"`
+	LoadState               string            `json:"load_state,omitempty"`
+	UnitFileState           string            `json:"unit_file_state,omitempty"`
+	OnFailure               string            `json:"on_failure,omitempty"`
+	Slice                   string            `json:"slice,omitempty"`
+	ManageSlice             *bool             `json:"manage_slice,omitempty"`
+	ManageRestart           *bool             `json:"manage_restart,omitempty"`
+	ManageNoNewPrivileges   *bool             `json:"manage_no_new_privileges,omitempty"`
+	CPUWeight               int               `json:"cpu_weight,omitempty"`
+	IOWeight                int               `json:"io_weight,omitempty"`
+	MemoryHigh              string            `json:"memory_high,omitempty"`
+	MemoryMax               string            `json:"memory_max,omitempty"`
+	MemorySwapMax           string            `json:"memory_swap_max,omitempty"`
+	TasksMax                int               `json:"tasks_max,omitempty"`
+	TimeoutStopSec          string            `json:"timeout_stop_sec,omitempty"`
+	Nice                    *int              `json:"nice,omitempty"`
+	StateDirectory          string            `json:"state_directory,omitempty"`
+	Environment             map[string]string `json:"environment,omitempty"`
+	OnCalendar              string            `json:"on_calendar,omitempty"`
+	Persistent              *bool             `json:"persistent,omitempty"`
+	RandomizedDelaySec      string            `json:"randomized_delay_sec,omitempty"`
+	OnBootSec               string            `json:"on_boot_sec,omitempty"`
+	OnUnitActiveSec         string            `json:"on_unit_active_sec,omitempty"`
+	Restart                 string            `json:"restart,omitempty"`
+	ActiveState             string            `json:"active_state,omitempty"`
+	SubState                string            `json:"sub_state,omitempty"`
+	NoNewPrivileges         *bool             `json:"no_new_privileges,omitempty"`
+	SecurityProfile         string            `json:"security_profile,omitempty"`
+	PrivateDevices          *bool             `json:"private_devices,omitempty"`
+	ProtectKernelTunables   *bool             `json:"protect_kernel_tunables,omitempty"`
+	ProtectKernelModules    *bool             `json:"protect_kernel_modules,omitempty"`
+	ProtectKernelLogs       *bool             `json:"protect_kernel_logs,omitempty"`
+	ProtectClock            *bool             `json:"protect_clock,omitempty"`
+	ProtectHostname         *bool             `json:"protect_hostname,omitempty"`
+	RestrictRealtime        *bool             `json:"restrict_realtime,omitempty"`
+	LockPersonality         *bool             `json:"lock_personality,omitempty"`
+	SystemCallArchitectures string            `json:"system_call_architectures,omitempty"`
+	RestrictAddressFamilies string            `json:"restrict_address_families,omitempty"`
 }
 
 // SystemdTarget is the declarative systemd baseline.
@@ -350,6 +372,11 @@ func ValidateSystemd(target *SystemdTarget) []ValidationIssue {
 		if s.IOWeight != 0 && (s.IOWeight < 1 || s.IOWeight > 10000) {
 			add(s.Name, fmt.Sprintf("io_weight %d out of range 1..10000", s.IOWeight))
 		}
+		if strings.TrimSpace(s.MemoryLow) != "" {
+			if _, _, err := ParseIECBytes(s.MemoryLow); err != nil {
+				add(s.Name, fmt.Sprintf("invalid memory_low %q: %v", s.MemoryLow, err))
+			}
+		}
 		validateMemoryPair(s.MemoryHigh, s.MemoryMax, s.MemorySwapMax, func(msg string) {
 			add(s.Name, msg)
 		})
@@ -376,6 +403,37 @@ func ValidateSystemd(target *SystemdTarget) []ValidationIssue {
 		if strings.TrimSpace(u.TimeoutStopSec) != "" {
 			if _, err := ParseSystemdDurationUS(u.TimeoutStopSec); err != nil {
 				add(u.Name, fmt.Sprintf("invalid timeout_stop_sec %q: %v", u.TimeoutStopSec, err))
+			}
+		}
+		if u.Nice != nil && (*u.Nice < -20 || *u.Nice > 19) {
+			add(u.Name, fmt.Sprintf("nice %d out of range -20..19", *u.Nice))
+		}
+		for _, k := range slices.Sorted(maps.Keys(u.Environment)) {
+			if strings.TrimSpace(k) == "" {
+				add(u.Name, "environment key must be non-empty")
+				continue
+			}
+			if IsSensitiveKey(k) {
+				add(u.Name, fmt.Sprintf("sensitive environment key %q is forbidden", k))
+				continue
+			}
+			if HasSecret(u.Environment[k]) {
+				add(u.Name, fmt.Sprintf("environment key %q contains secret literal", k))
+			}
+		}
+		if strings.TrimSpace(u.RandomizedDelaySec) != "" {
+			if _, err := ParseSystemdDurationUS(u.RandomizedDelaySec); err != nil {
+				add(u.Name, fmt.Sprintf("invalid randomized_delay_sec %q: %v", u.RandomizedDelaySec, err))
+			}
+		}
+		if strings.TrimSpace(u.OnBootSec) != "" {
+			if _, err := ParseSystemdDurationUS(u.OnBootSec); err != nil {
+				add(u.Name, fmt.Sprintf("invalid on_boot_sec %q: %v", u.OnBootSec, err))
+			}
+		}
+		if strings.TrimSpace(u.OnUnitActiveSec) != "" {
+			if _, err := ParseSystemdDurationUS(u.OnUnitActiveSec); err != nil {
+				add(u.Name, fmt.Sprintf("invalid on_unit_active_sec %q: %v", u.OnUnitActiveSec, err))
 			}
 		}
 		if u.SecurityProfile != "" {
@@ -428,6 +486,190 @@ func ParseSystemctlShow(text string) []SystemdUnitActual {
 	return out
 }
 
+// tokenizeSystemdEnv splits a systemd Environment= property value into tokens,
+// honoring single/double quotes and backslash escapes inside double quotes.
+func tokenizeSystemdEnv(raw string) []string {
+	var tokens []string
+	var cur strings.Builder
+	inToken := false
+	inSingle := false
+	inDouble := false
+	escaped := false
+
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if escaped {
+			cur.WriteByte(ch)
+			escaped = false
+			inToken = true
+			continue
+		}
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
+			} else {
+				cur.WriteByte(ch)
+			}
+			inToken = true
+			continue
+		}
+		if inDouble {
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				inDouble = false
+			} else {
+				cur.WriteByte(ch)
+			}
+			inToken = true
+			continue
+		}
+		switch ch {
+		case ' ', '\t', '\r', '\n':
+			if inToken {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		case '\'':
+			inSingle = true
+			inToken = true
+		case '"':
+			inDouble = true
+			inToken = true
+		case '\\':
+			escaped = true
+			inToken = true
+		default:
+			cur.WriteByte(ch)
+			inToken = true
+		}
+	}
+	if inToken {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens
+}
+
+// ParseSystemdEnvironment parses space-separated KEY=VALUE tokens from systemd Environment=.
+func ParseSystemdEnvironment(raw string) map[string]string {
+	tokens := tokenizeSystemdEnv(strings.TrimSpace(raw))
+	if len(tokens) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(tokens))
+	for _, tok := range tokens {
+		k, v, ok := strings.Cut(tok, "=")
+		if !ok || strings.TrimSpace(k) == "" {
+			continue
+		}
+		out[strings.TrimSpace(k)] = v
+	}
+	return out
+}
+
+// RedactSystemdEnvironment redacts sensitive keys and inline secrets inside a systemd Environment= string.
+func RedactSystemdEnvironment(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	tokens := tokenizeSystemdEnv(trimmed)
+	if len(tokens) == 0 {
+		return ""
+	}
+	out := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		k, v, ok := strings.Cut(tok, "=")
+		if !ok {
+			out = append(out, Redact(tok))
+			continue
+		}
+		key := strings.TrimSpace(k)
+		var safeVal string
+		if IsSensitiveKey(key) {
+			safeVal = "<REDACTED>"
+		} else {
+			safeVal = Redact(v)
+		}
+		if strings.ContainsAny(safeVal, " \t\n\r\"'\\") {
+			out = append(out, fmt.Sprintf("%s=%q", key, safeVal))
+		} else {
+			out = append(out, key+"="+safeVal)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func extractTimerBlocks(raw string) []string {
+	var blocks []string
+	depth := 0
+	start := -1
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '{':
+			if depth == 0 {
+				start = i + 1
+			}
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+				if depth == 0 && start >= 0 {
+					blocks = append(blocks, strings.TrimSpace(raw[start:i]))
+					start = -1
+				}
+			}
+		}
+	}
+	if len(blocks) == 0 {
+		if t := strings.TrimSpace(raw); t != "" {
+			blocks = append(blocks, t)
+		}
+	}
+	return blocks
+}
+
+// ParseSystemdTimersCalendar extracts OnCalendar values from `systemctl show -p TimersCalendar`.
+func ParseSystemdTimersCalendar(raw string) []string {
+	var out []string
+	for _, block := range extractTimerBlocks(raw) {
+		for _, part := range strings.Split(block, ";") {
+			seg := strings.TrimSpace(part)
+			if val, ok := strings.CutPrefix(seg, "OnCalendar="); ok {
+				if v := strings.TrimSpace(val); v != "" {
+					out = append(out, v)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// ParseSystemdTimersMonotonic extracts key=value entries from `systemctl show -p TimersMonotonic`.
+func ParseSystemdTimersMonotonic(raw string) map[string]string {
+	out := make(map[string]string)
+	for _, block := range extractTimerBlocks(raw) {
+		for _, part := range strings.Split(block, ";") {
+			seg := strings.TrimSpace(part)
+			k, v, ok := strings.Cut(seg, "=")
+			if !ok {
+				continue
+			}
+			key := strings.TrimSpace(k)
+			if key == "" || key == "next_elapse" {
+				continue
+			}
+			if val := strings.TrimSpace(v); val != "" {
+				out[key] = val
+			}
+		}
+	}
+	return out
+}
+
 // CompareSystemd compares expected slices/units against a live systemd snapshot.
 func CompareSystemd(target *SystemdTarget, actual *SystemdSnapshot) DomainResult {
 	res := DomainResult{Domain: DomainSystemd, Diffs: []Diff{}}
@@ -463,6 +705,7 @@ func CompareSystemd(target *SystemdTarget, actual *SystemdSnapshot) DomainResult
 		}
 		compareIntProp(&res, "slices", s.Name, "CPUWeight", s.CPUWeight, props)
 		compareIntProp(&res, "slices", s.Name, "IOWeight", s.IOWeight, props)
+		compareMemProp(&res, "slices", s.Name, "MemoryLow", s.MemoryLow, props)
 		compareMemProp(&res, "slices", s.Name, "MemoryHigh", s.MemoryHigh, props)
 		compareMemProp(&res, "slices", s.Name, "MemoryMax", s.MemoryMax, props)
 		compareMemProp(&res, "slices", s.Name, "MemorySwapMax", s.MemorySwapMax, props)
@@ -477,10 +720,17 @@ func CompareSystemd(target *SystemdTarget, actual *SystemdSnapshot) DomainResult
 			addDiff(&res, "units", u.Name, "LoadState", "missing", "loaded", "<missing>")
 			continue
 		}
+		if u.LoadState != "" && u.LoadState != "loaded" {
+			compareExactProp(&res, "units", u.Name, "LoadState", u.LoadState, props)
+			continue
+		}
 		if props["LoadState"] == "not-found" || props["LoadState"] == "masked" {
 			addDiff(&res, "units", u.Name, "LoadState", "drifted", "loaded", props["LoadState"])
 			continue
 		}
+		compareExactProp(&res, "units", u.Name, "LoadState", u.LoadState, props)
+		compareExactProp(&res, "units", u.Name, "UnitFileState", u.UnitFileState, props)
+		compareExactProp(&res, "units", u.Name, "OnFailure", u.OnFailure, props)
 		if u.Slice != "" && (u.ManageSlice == nil || *u.ManageSlice) {
 			compareExactProp(&res, "units", u.Name, "Slice", u.Slice, props)
 		}
@@ -492,6 +742,54 @@ func CompareSystemd(target *SystemdTarget, actual *SystemdSnapshot) DomainResult
 		compareIntProp(&res, "units", u.Name, "TasksMax", u.TasksMax, props)
 		if u.TimeoutStopSec != "" {
 			compareDurationProp(&res, "units", u.Name, "TimeoutStopUSec", u.TimeoutStopSec, props)
+		}
+		compareIntPtrProp(&res, "units", u.Name, "Nice", u.Nice, props)
+		compareExactProp(&res, "units", u.Name, "StateDirectory", u.StateDirectory, props)
+		if len(u.Environment) > 0 {
+			actEnv := ParseSystemdEnvironment(props["Environment"])
+			for _, k := range slices.Sorted(maps.Keys(u.Environment)) {
+				expVal := u.Environment[k]
+				actVal, exists := actEnv[k]
+				if !exists {
+					addDiff(&res, "units", u.Name, "Environment."+k, "missing", expVal, "<missing>")
+				} else if actVal != expVal {
+					addDiff(&res, "units", u.Name, "Environment."+k, "drifted", expVal, actVal)
+				} else {
+					res.Matched++
+				}
+			}
+		}
+		if u.OnCalendar != "" {
+			cals := ParseSystemdTimersCalendar(props["TimersCalendar"])
+			expCal := strings.TrimSpace(u.OnCalendar)
+			if len(cals) == 0 {
+				addDiff(&res, "units", u.Name, "OnCalendar", "missing", expCal, "<missing>")
+			} else if slices.Contains(cals, expCal) {
+				res.Matched++
+			} else {
+				addDiff(&res, "units", u.Name, "OnCalendar", "drifted", expCal, strings.Join(cals, "; "))
+			}
+		}
+		compareBoolPtrProp(&res, "units", u.Name, "Persistent", u.Persistent, props)
+		if u.RandomizedDelaySec != "" {
+			compareDurationProp(&res, "units", u.Name, "RandomizedDelayUSec", u.RandomizedDelaySec, props)
+		}
+		if u.OnBootSec != "" || u.OnUnitActiveSec != "" {
+			mono := ParseSystemdTimersMonotonic(props["TimersMonotonic"])
+			if u.OnBootSec != "" {
+				actVal := mono["OnBootSec"]
+				if actVal == "" {
+					actVal = mono["OnBootUSec"]
+				}
+				compareDurationValue(&res, "units", u.Name, "OnBootSec", u.OnBootSec, actVal)
+			}
+			if u.OnUnitActiveSec != "" {
+				actVal := mono["OnUnitActiveSec"]
+				if actVal == "" {
+					actVal = mono["OnUnitActiveUSec"]
+				}
+				compareDurationValue(&res, "units", u.Name, "OnUnitActiveSec", u.OnUnitActiveSec, actVal)
+			}
 		}
 		if u.Restart != "" && (u.ManageRestart == nil || *u.ManageRestart) {
 			compareExactProp(&res, "units", u.Name, "Restart", u.Restart, props)
@@ -602,24 +900,50 @@ func compareMemProp(res *DomainResult, section, unit, prop, expected string, pro
 	res.Matched++
 }
 
-func compareDurationProp(res *DomainResult, section, unit, prop, expected string, props map[string]string) {
-	actual := strings.TrimSpace(props[prop])
-	if actual == "" {
-		addDiff(res, section, unit, prop, "missing", expected, "<missing>")
+func compareIntPtrProp(res *DomainResult, section, unit, prop string, expected *int, props map[string]string) {
+	if expected == nil {
 		return
 	}
-	expUS, err := ParseSystemdDurationUS(expected)
+	actual := strings.TrimSpace(props[prop])
+	expStr := strconv.Itoa(*expected)
+	if actual == "" {
+		addDiff(res, section, unit, prop, "missing", expStr, "<missing>")
+		return
+	}
+	if actual != expStr {
+		addDiff(res, section, unit, prop, "drifted", expStr, actual)
+		return
+	}
+	res.Matched++
+}
+
+func compareDurationProp(res *DomainResult, section, unit, prop, expected string, props map[string]string) {
+	compareDurationValue(res, section, unit, prop, expected, props[prop])
+}
+
+func compareDurationValue(res *DomainResult, section, unit, prop, expected, rawActual string) {
+	expTrim := strings.TrimSpace(expected)
+	actual := strings.TrimSpace(rawActual)
+	if actual == "" {
+		addDiff(res, section, unit, prop, "missing", expTrim, "<missing>")
+		return
+	}
+	if actual == expTrim {
+		res.Matched++
+		return
+	}
+	expUS, err := ParseSystemdDurationUS(expTrim)
 	if err != nil {
-		addDiff(res, section, unit, prop, "policy_violation", expected, err.Error())
+		addDiff(res, section, unit, prop, "policy_violation", expTrim, err.Error())
 		return
 	}
 	actUS, err := ParseSystemdDurationUS(actual)
 	if err != nil {
-		addDiff(res, section, unit, prop, "drifted", expected, actual)
+		addDiff(res, section, unit, prop, "drifted", expTrim, actual)
 		return
 	}
 	if expUS != actUS {
-		addDiff(res, section, unit, prop, "drifted", expected, actual)
+		addDiff(res, section, unit, prop, "drifted", expTrim, actual)
 		return
 	}
 	res.Matched++

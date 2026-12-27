@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -61,11 +62,21 @@ type DeclaredPackage struct {
 	Notes   string `json:"notes,omitempty"`
 }
 
+// KernelWaiverTarget tracks a temporary waiver allowing an older running kernel version.
+type KernelWaiverTarget struct {
+	CurrentRunning string `json:"current_running,omitempty"`
+	TargetVersion  string `json:"target_version"`
+	Expires        string `json:"expires"`
+}
+
 // PkgTarget is the declarative APT/package baseline.
 type PkgTarget struct {
-	Repos    []AptRepo         `json:"repos"`
-	Pins     []AptPin          `json:"pins"`
-	Packages []DeclaredPackage `json:"packages"`
+	Repos                     []AptRepo           `json:"repos"`
+	Pins                      []AptPin            `json:"pins"`
+	Packages                  []DeclaredPackage   `json:"packages"`
+	ManualPackages            []string            `json:"manual_packages,omitempty"`
+	KernelWaiver              *KernelWaiverTarget `json:"kernel_waiver,omitempty"`
+	MaxPendingSecurityUpdates *int                `json:"max_pending_security_updates,omitempty"`
 }
 
 // PkgActualPackage holds one installed package from dpkg-query.
@@ -81,6 +92,8 @@ type PkgSnapshot struct {
 	Sources            map[string]string  `json:"sources"`
 	Pins               map[string]string  `json:"pins"`
 	SecurityUpgradable []string           `json:"security_upgradable,omitempty"`
+	ManualPackages     []string           `json:"manual_packages,omitempty"`
+	RunningKernel      string             `json:"running_kernel,omitempty"`
 }
 
 // ValidatePkg validates declared repos, pins, and packages including strict PGDG policy.
@@ -138,6 +151,31 @@ func ValidatePkg(target *PkgTarget) []ValidationIssue {
 		if strings.TrimSpace(pkg.Version) == "" {
 			add(pkg.Name, "version must be non-empty")
 		}
+	}
+
+	seenManual := make(map[string]bool, len(target.ManualPackages))
+	for _, name := range target.ManualPackages {
+		n := strings.TrimSpace(name)
+		if !pkgNameRe.MatchString(n) {
+			add(n, "invalid manual package name")
+		}
+		if seenManual[n] {
+			add(n, "duplicate manual package")
+		}
+		seenManual[n] = true
+	}
+
+	if kw := target.KernelWaiver; kw != nil {
+		if strings.TrimSpace(kw.TargetVersion) == "" {
+			add("kernel_waiver", "target_version must be non-empty")
+		}
+		if _, err := parseISODateUTC(kw.Expires); err != nil {
+			add("kernel_waiver", fmt.Sprintf("invalid expires %q: %v", kw.Expires, err))
+		}
+	}
+
+	if target.MaxPendingSecurityUpdates != nil && *target.MaxPendingSecurityUpdates < 0 {
+		add("max_pending_security_updates", fmt.Sprintf("must be >= 0, got %d", *target.MaxPendingSecurityUpdates))
 	}
 
 	return issues
@@ -364,8 +402,13 @@ func normalizeDEB822Fields(text string) (map[string]string, error) {
 	return out, nil
 }
 
-// ComparePkg compares declared repos, pins, packages, and pending security upgradables.
+// ComparePkg compares declared repos, pins, packages, manual packages, kernel waivers, and security updates at the current UTC time.
 func ComparePkg(target *PkgTarget, actual *PkgSnapshot) DomainResult {
+	return ComparePkgAt(target, actual, time.Now().UTC())
+}
+
+// ComparePkgAt compares declared repos, pins, packages, manual packages, kernel waivers, and security updates at now.
+func ComparePkgAt(target *PkgTarget, actual *PkgSnapshot, now time.Time) DomainResult {
 	res := DomainResult{Domain: DomainPkg, Diffs: []Diff{}}
 	if target == nil || actual == nil {
 		if target != nil && actual == nil {
@@ -461,9 +504,75 @@ func ComparePkg(target *PkgTarget, actual *PkgSnapshot) DomainResult {
 		}
 	}
 
-	for _, secPkg := range actual.SecurityUpgradable {
-		if s := strings.TrimSpace(secPkg); s != "" {
-			addDiff(&res, "security_upgradable", s, "upgrade", "drifted", "up-to-date", s)
+	if len(target.ManualPackages) > 0 {
+		expSet := make(map[string]bool, len(target.ManualPackages))
+		for _, p := range target.ManualPackages {
+			if s := strings.TrimSpace(p); s != "" {
+				expSet[s] = true
+			}
+		}
+		actSet := make(map[string]bool, len(actual.ManualPackages))
+		for _, p := range actual.ManualPackages {
+			if s := strings.TrimSpace(p); s != "" {
+				actSet[s] = true
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(expSet)) {
+			if !actSet[name] {
+				addDiff(&res, "manual_packages", name, "installed_manual", "missing", "manual", "<missing>")
+			} else {
+				res.Matched++
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(actSet)) {
+			if !expSet[name] {
+				addDiff(&res, "manual_packages", name, "installed_manual", "drifted", "<absent>", "manual")
+			}
+		}
+	}
+
+	if kw := target.KernelWaiver; kw != nil {
+		running := strings.TrimSpace(actual.RunningKernel)
+		targetVer := strings.TrimSpace(kw.TargetVersion)
+		if running != "" && running == targetVer {
+			res.Matched++
+		} else {
+			expDate, err := parseISODateUTC(kw.Expires)
+			if err != nil {
+				addDiff(&res, "kernel_waiver", "running_kernel", "expires", "policy_violation", "YYYY-MM-DD", kw.Expires)
+			} else {
+				today := now.UTC().Truncate(24 * time.Hour)
+				if today.After(expDate) {
+					actLabel := running
+					if actLabel == "" {
+						actLabel = "<missing>"
+					}
+					addDiff(&res, "kernel_waiver", "running_kernel", "expired_waiver", "policy_violation", targetVer, fmt.Sprintf("%s (expired %s)", actLabel, strings.TrimSpace(kw.Expires)))
+				} else {
+					res.Matched++
+				}
+			}
+		}
+	}
+
+	if target.MaxPendingSecurityUpdates != nil {
+		count := 0
+		for _, secPkg := range actual.SecurityUpgradable {
+			if strings.TrimSpace(secPkg) != "" {
+				count++
+			}
+		}
+		if count > *target.MaxPendingSecurityUpdates {
+			addDiff(&res, "security_upgradable", "budget", "pending_count", "policy_violation",
+				fmt.Sprintf("<=%d", *target.MaxPendingSecurityUpdates), strconv.Itoa(count))
+		} else {
+			res.Matched++
+		}
+	} else {
+		for _, secPkg := range actual.SecurityUpgradable {
+			if s := strings.TrimSpace(secPkg); s != "" {
+				addDiff(&res, "security_upgradable", s, "upgrade", "drifted", "up-to-date", s)
+			}
 		}
 	}
 

@@ -74,7 +74,7 @@ func printUsage(w io.Writer) {
 func runCollect(args []string, stdout, stderr io.Writer, logger *slog.Logger) int {
 	fs := flag.NewFlagSet("collect", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	domainFlag := fs.String("domain", "all", "comma-separated domains or 'all' (host_topology,systemd,pkg,docker,postgres,pgbouncer,nginx,server_configs,caddy)")
+	domainFlag := fs.String("domain", "all", "comma-separated domains or 'all' (host_topology,systemd,pkg,docker,postgres,pgbouncer,nginx,server_configs,caddy,files)")
 	profilePath := fs.String("profile", "", "optional root-owned collector profile under /etc/fleet-drift/")
 	timeoutFlag := fs.Duration("timeout", 90*time.Second, "overall collector timeout")
 	if err := fs.Parse(args); err != nil {
@@ -210,7 +210,8 @@ func runCheck(args []string, stdout, stderr io.Writer, logger *slog.Logger) int 
 	profilePath := fs.String("profile", "", "optional remote collector profile path under /etc/fleet-drift/ (with --ssh)")
 	collectorBin := fs.String("collector-bin", transport.DefaultCollectorBin, "remote root-owned fleet-drift binary path")
 	format := fs.String("format", "text", "output format: text, json, or prom")
-	timeoutFlag := fs.Duration("timeout", 90*time.Second, "overall check timeout")
+	timeoutFlag := fs.Duration("timeout", 90*time.Second, "per-host check timeout (overridable per host in fleet.yml)")
+	fleetTimeoutFlag := fs.Duration("fleet-timeout", 5*time.Minute, "overall fleet check timeout (with --fleet)")
 	if err := fs.Parse(args); err != nil {
 		return exitError
 	}
@@ -219,8 +220,19 @@ func runCheck(args []string, stdout, stderr io.Writer, logger *slog.Logger) int 
 		return exitError
 	}
 
+	fleetTimeoutSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "fleet-timeout" {
+			fleetTimeoutSet = true
+		}
+	})
+
 	if *timeoutFlag <= 0 {
 		logger.Error("invalid --timeout", "err", "timeout must be positive")
+		return exitError
+	}
+	if *fleetTimeoutFlag <= 0 {
+		logger.Error("invalid --fleet-timeout", "err", "fleet-timeout must be positive")
 		return exitError
 	}
 	if *format != "text" && *format != "json" && *format != "prom" {
@@ -237,9 +249,13 @@ func runCheck(args []string, stdout, stderr io.Writer, logger *slog.Logger) int 
 			logger.Error("--fleet cannot be combined with single-host flags (--inventory, --host-topology, --docker-inventory, --server-configs, --snapshot, --ssh, --profile, --domain)")
 			return exitError
 		}
-		return runCheckFleet(*fleetPath, *concurrency, *collectorBin, *format, *timeoutFlag, stdout, logger)
+		return runCheckFleet(*fleetPath, *concurrency, *collectorBin, *format, *timeoutFlag, *fleetTimeoutFlag, stdout, logger)
 	}
 
+	if fleetTimeoutSet {
+		logger.Error("--fleet-timeout is only valid with --fleet")
+		return exitError
+	}
 	if *concurrency != 0 {
 		logger.Error("--concurrency is only valid with --fleet")
 		return exitError
@@ -331,7 +347,7 @@ func runCheck(args []string, stdout, stderr io.Writer, logger *slog.Logger) int 
 	return exitOK
 }
 
-func runCheckFleet(fleetPath string, concurrency int, defaultCollectorBin, format string, timeout time.Duration, stdout io.Writer, logger *slog.Logger) int {
+func runCheckFleet(fleetPath string, concurrency int, defaultCollectorBin, format string, hostTimeoutDefault, fleetTimeout time.Duration, stdout io.Writer, logger *slog.Logger) int {
 	cfg, err := inventory.LoadFleet(fleetPath)
 	if err != nil {
 		logger.Error("load fleet config failed", "err", domain.Redact(err.Error()))
@@ -344,10 +360,14 @@ func runCheckFleet(fleetPath string, concurrency int, defaultCollectorBin, forma
 
 	jobs := make([]app.FleetHostJob, 0, len(cfg.Hosts))
 	for _, h := range cfg.Hosts {
+		hostTimeout := h.ParsedTimeout
+		if hostTimeout <= 0 {
+			hostTimeout = hostTimeoutDefault
+		}
 		job := app.FleetHostJob{
 			Host:    h.Name,
 			Domains: h.ParsedDomains,
-			Timeout: h.ParsedTimeout,
+			Timeout: hostTimeout,
 		}
 		inv, err := inventory.Load(inventory.LoadOptions{
 			HostVarsPath:      h.Inventory,
@@ -385,10 +405,6 @@ func runCheckFleet(fleetPath string, concurrency int, defaultCollectorBin, forma
 					continue
 				}
 			}
-			hostTimeout := h.ParsedTimeout
-			if hostTimeout <= 0 {
-				hostTimeout = timeout
-			}
 			job.Runner = &transport.SSHRunner{
 				Target:       h.SSH,
 				CollectorBin: bin,
@@ -399,7 +415,7 @@ func runCheckFleet(fleetPath string, concurrency int, defaultCollectorBin, forma
 		jobs = append(jobs, job)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), fleetTimeout)
 	defer cancel()
 
 	fr, err := app.CheckFleet(ctx, jobs, effConcurrency)

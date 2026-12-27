@@ -2,11 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 
 	"github.com/exist-ty/fleet-drift/internal/domain"
 	"github.com/exist-ty/fleet-drift/internal/transport"
@@ -30,9 +30,11 @@ type FleetHostJob struct {
 
 // CheckFleet executes drift checks across multiple hosts with bounded concurrency
 // (strictly one Runner.Collect call per host). Per-host operational errors populate
-// HostReport.Error without cancelling sibling hosts; parent ctx cancellation aborts.
+// HostReport.Error without cancelling sibling hosts. When the fleet context deadline
+// expires, completed host results are preserved in a partial FleetReport while
+// unfinished hosts record SyncUnknown/HealthUnknown and a redacted error.
 func CheckFleet(ctx context.Context, jobs []FleetHostJob, concurrency int) (*domain.FleetReport, error) {
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil && errors.Is(err, context.Canceled) {
 		return nil, err
 	}
 	if concurrency == 0 {
@@ -43,60 +45,73 @@ func CheckFleet(ctx context.Context, jobs []FleetHostJob, concurrency int) (*dom
 	}
 
 	hostReports := make([]domain.HostReport, len(jobs))
-	g, gCtx := errgroup.WithContext(ctx)
-	g.SetLimit(concurrency)
+	sem := make(chan struct{}, concurrency)
+	var wg sync.WaitGroup
 
 	for i, job := range jobs {
 		idx, j := i, job
-		g.Go(func() error {
-			if err := gCtx.Err(); err != nil {
-				return err
-			}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
 			hr := domain.HostReport{Host: j.Host}
+
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				hr.Error = domain.Redact(ctx.Err().Error())
+				hr.SyncStatus = domain.SyncUnknown
+				hr.HealthStatus = domain.HealthUnknown
+				hostReports[idx] = hr
+				return
+			}
+			defer func() { <-sem }()
+
+			if err := ctx.Err(); err != nil {
+				hr.Error = domain.Redact(err.Error())
+				hr.SyncStatus = domain.SyncUnknown
+				hr.HealthStatus = domain.HealthUnknown
+				hostReports[idx] = hr
+				return
+			}
 			if j.Error != "" {
 				hr.Error = domain.Redact(j.Error)
 				hostReports[idx] = hr
-				return nil
+				return
 			}
 			if j.Inventory == nil {
 				hr.Error = "target inventory is required"
 				hostReports[idx] = hr
-				return nil
+				return
 			}
 			if j.Runner == nil {
 				hr.Error = "snapshot runner is required"
 				hostReports[idx] = hr
-				return nil
+				return
 			}
-			runCtx := gCtx
+			runCtx := ctx
 			var cancel context.CancelFunc
 			if j.Timeout > 0 {
-				runCtx, cancel = context.WithTimeout(gCtx, j.Timeout)
+				runCtx, cancel = context.WithTimeout(ctx, j.Timeout)
 				defer cancel()
 			}
 			report, err := Check(runCtx, j.Inventory, j.Runner, j.Domains)
 			if err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
 				hr.Error = domain.Redact(err.Error())
+				if ctx.Err() != nil {
+					hr.SyncStatus = domain.SyncUnknown
+					hr.HealthStatus = domain.HealthUnknown
+				}
 				hostReports[idx] = hr
-				return nil
+				return
 			}
 			if report.Host == "" {
 				report.Host = j.Host
 			}
 			hr.Report = report
 			hostReports[idx] = hr
-			return nil
-		})
+		}()
 	}
-	if err := g.Wait(); err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+	wg.Wait()
 
 	fr := &domain.FleetReport{
 		SchemaVersion: domain.SchemaVersion,

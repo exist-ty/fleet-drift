@@ -51,12 +51,49 @@ func collectPkg(ctx context.Context, exec CommandExecutor) (*domain.PkgSnapshot,
 	}
 	secUpgradable := parseAptSecurityUpgradables(string(simOut))
 
+	var manualPkgs []string
+	manualOut, manualErr := exec.Run(ctx, "/usr/bin/apt-mark", "showmanual")
+	if manualErr != nil {
+		if !isBinaryNotFound(manualErr) {
+			return nil, fmt.Errorf("apt-mark showmanual: %w", manualErr)
+		}
+	} else {
+		manualPkgs = parseManualPackages(string(manualOut))
+	}
+
+	var runningKernel string
+	unameOut, unameErr := exec.Run(ctx, "/usr/bin/uname", "-r")
+	if unameErr != nil {
+		if !isBinaryNotFound(unameErr) {
+			return nil, fmt.Errorf("uname -r: %w", unameErr)
+		}
+	} else {
+		runningKernel = strings.TrimSpace(string(unameOut))
+	}
+
 	return &domain.PkgSnapshot{
 		Packages:           domain.ParseDpkgQuery(string(dpkgOut)),
 		Sources:            sources,
 		Pins:               pins,
 		SecurityUpgradable: secUpgradable,
+		ManualPackages:     manualPkgs,
+		RunningKernel:      runningKernel,
 	}, nil
+}
+
+func parseManualPackages(raw string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, rawLine := range strings.Split(raw, "\n") {
+		pkg := strings.TrimSpace(rawLine)
+		if pkg == "" || seen[pkg] {
+			continue
+		}
+		seen[pkg] = true
+		out = append(out, pkg)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func isIgnoredAptFilename(name string) bool {

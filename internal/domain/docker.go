@@ -3,8 +3,10 @@ package domain
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var sha256DigestRe = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
@@ -12,25 +14,37 @@ var sha256DigestRe = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
 // DockerContainerTarget describes the expected non-secret state of a container.
 // It intentionally contains no Env or secret fields.
 type DockerContainerTarget struct {
-	Name               string `json:"name"`
-	Image              string `json:"image,omitempty"`
-	RequireDigestPin   bool   `json:"require_digest_pin,omitempty"`
-	ExpectedState      string `json:"expected_state,omitempty"`
-	RequireHealthcheck bool   `json:"require_healthcheck,omitempty"`
-	ExpectedHealth     string `json:"expected_health,omitempty"`
-	RestartPolicy      string `json:"restart_policy,omitempty"`
-	MemoryBytes        int64  `json:"memory_bytes,omitempty"`
-	MemorySwapBytes    *int64 `json:"memory_swap_bytes,omitempty"`
-	NanoCPUs           int64  `json:"nano_cpus,omitempty"`
-	PidsLimit          *int64 `json:"pids_limit,omitempty"`
-	CgroupParent       string `json:"cgroup_parent,omitempty"`
-	OomScoreAdj        *int   `json:"oom_score_adj,omitempty"`
-	StopTimeoutSeconds *int   `json:"stop_timeout_seconds,omitempty"`
+	Name                 string `json:"name"`
+	Image                string `json:"image,omitempty"`
+	ImagePrefix          string `json:"image_prefix,omitempty"`
+	RequireDigestPin     bool   `json:"require_digest_pin,omitempty"`
+	ExpectedState        string `json:"expected_state,omitempty"`
+	RequireHealthcheck   bool   `json:"require_healthcheck,omitempty"`
+	ExpectedHealth       string `json:"expected_health,omitempty"`
+	HealthcheckSubstring string `json:"healthcheck_substring,omitempty"`
+	RestartPolicy        string `json:"restart_policy,omitempty"`
+	MemoryBytes          int64  `json:"memory_bytes,omitempty"`
+	MinMemoryBytes       int64  `json:"min_memory_bytes,omitempty"`
+	MemorySwapBytes      *int64 `json:"memory_swap_bytes,omitempty"`
+	NanoCPUs             int64  `json:"nano_cpus,omitempty"`
+	PidsLimit            *int64 `json:"pids_limit,omitempty"`
+	CgroupParent         string `json:"cgroup_parent,omitempty"`
+	OomScoreAdj          *int   `json:"oom_score_adj,omitempty"`
+	StopTimeoutSeconds   *int   `json:"stop_timeout_seconds,omitempty"`
+}
+
+// DockerSandboxInvariants enforces host-wide container resource and rollback policies.
+type DockerSandboxInvariants struct {
+	RequireMemoryLimitOnRunning      bool     `json:"require_memory_limit_on_running,omitempty"`
+	UncappedRunningAllowlist         []string `json:"uncapped_running_allowlist,omitempty"`
+	ExpectedExitedRollbackContainers []string `json:"expected_exited_rollback_containers,omitempty"`
+	ExitedRollbackRetainUntil        string   `json:"exited_rollback_retain_until,omitempty"`
 }
 
 // DockerTarget is the declarative Docker baseline.
 type DockerTarget struct {
-	Containers []DockerContainerTarget `json:"containers"`
+	Containers        []DockerContainerTarget  `json:"containers"`
+	SandboxInvariants *DockerSandboxInvariants `json:"sandbox_invariants,omitempty"`
 }
 
 // DockerContainerActual holds strictly non-secret container metadata.
@@ -42,6 +56,7 @@ type DockerContainerActual struct {
 	State              string `json:"state"`
 	Status             string `json:"status"`
 	Health             string `json:"health,omitempty"`
+	HealthcheckTest    string `json:"healthcheck_test,omitempty"`
 	RestartPolicy      string `json:"restart_policy,omitempty"`
 	MemoryBytes        int64  `json:"memory_bytes"`
 	MemorySwapBytes    *int64 `json:"memory_swap_bytes,omitempty"`
@@ -83,9 +98,9 @@ func ValidateDocker(target *DockerTarget) []ValidationIssue {
 		}
 		seen[name] = true
 		if strings.TrimSpace(c.Image) == "" {
-			hasPolicy := c.RequireDigestPin || c.ExpectedState != "" || c.RequireHealthcheck ||
-				c.ExpectedHealth != "" || c.RestartPolicy != "" || c.MemoryBytes > 0 ||
-				c.NanoCPUs > 0 || c.MemorySwapBytes != nil || c.PidsLimit != nil ||
+			hasPolicy := c.ImagePrefix != "" || c.RequireDigestPin || c.ExpectedState != "" || c.RequireHealthcheck ||
+				c.ExpectedHealth != "" || c.HealthcheckSubstring != "" || c.RestartPolicy != "" || c.MemoryBytes > 0 ||
+				c.MinMemoryBytes > 0 || c.NanoCPUs > 0 || c.MemorySwapBytes != nil || c.PidsLimit != nil ||
 				c.CgroupParent != "" || c.OomScoreAdj != nil || c.StopTimeoutSeconds != nil
 			if !hasPolicy {
 				add(name, "image or at least one container policy field must be non-empty")
@@ -95,6 +110,9 @@ func ValidateDocker(target *DockerTarget) []ValidationIssue {
 		}
 		if c.MemoryBytes < 0 {
 			add(name, fmt.Sprintf("memory_bytes must be >= 0, got %d", c.MemoryBytes))
+		}
+		if c.MinMemoryBytes < 0 {
+			add(name, fmt.Sprintf("min_memory_bytes must be >= 0, got %d", c.MinMemoryBytes))
 		}
 		if c.MemorySwapBytes != nil && *c.MemorySwapBytes < 0 {
 			add(name, fmt.Sprintf("memory_swap_bytes must be >= 0, got %d", *c.MemorySwapBytes))
@@ -115,11 +133,35 @@ func ValidateDocker(target *DockerTarget) []ValidationIssue {
 			add(name, fmt.Sprintf("stop_timeout_seconds must be >= 0, got %d", *c.StopTimeoutSeconds))
 		}
 	}
+	if inv := target.SandboxInvariants; inv != nil {
+		if retain := strings.TrimSpace(inv.ExitedRollbackRetainUntil); retain != "" {
+			if _, err := parseISODateUTC(retain); err != nil {
+				add("sandbox_invariants", fmt.Sprintf("invalid exited_rollback_retain_until %q: %v", retain, err))
+			}
+		}
+	}
 	return issues
 }
 
-// CompareDocker compares expected container baselines against a live Docker snapshot.
+func parseISODateUTC(raw string) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if len(s) != 10 {
+		return time.Time{}, fmt.Errorf("expected YYYY-MM-DD")
+	}
+	t, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC(), nil
+}
+
+// CompareDocker compares expected container baselines against a live Docker snapshot at the current UTC time.
 func CompareDocker(target *DockerTarget, actual *DockerSnapshot) DomainResult {
+	return CompareDockerAt(target, actual, time.Now().UTC())
+}
+
+// CompareDockerAt compares expected container baselines and sandbox invariants against a live Docker snapshot at now.
+func CompareDockerAt(target *DockerTarget, actual *DockerSnapshot, now time.Time) DomainResult {
 	res := DomainResult{Domain: DomainDocker, Diffs: []Diff{}}
 	if target == nil || actual == nil {
 		if target != nil && actual == nil {
@@ -144,6 +186,10 @@ func CompareDocker(target *DockerTarget, actual *DockerSnapshot) DomainResult {
 		drifted := false
 		if exp.Image != "" && exp.Image != act.Image {
 			addDiff(&res, "containers", name, "image", "drifted", exp.Image, act.Image)
+			drifted = true
+		}
+		if exp.ImagePrefix != "" && !strings.HasPrefix(act.Image, exp.ImagePrefix) {
+			addDiff(&res, "containers", name, "image_prefix", "drifted", exp.ImagePrefix, act.Image)
 			drifted = true
 		}
 		if exp.RequireDigestPin && !CheckImageDigestPinned(act.Image) {
@@ -173,6 +219,15 @@ func CompareDocker(target *DockerTarget, actual *DockerSnapshot) DomainResult {
 			addDiff(&res, "containers", name, "health", status, exp.ExpectedHealth, act.Health)
 			drifted = true
 		}
+		if exp.HealthcheckSubstring != "" {
+			if strings.TrimSpace(act.HealthcheckTest) == "" {
+				addDiff(&res, "containers", name, "healthcheck_test", "missing", exp.HealthcheckSubstring, "<missing>")
+				drifted = true
+			} else if !strings.Contains(act.HealthcheckTest, exp.HealthcheckSubstring) {
+				addDiff(&res, "containers", name, "healthcheck_test", "drifted", exp.HealthcheckSubstring, act.HealthcheckTest)
+				drifted = true
+			}
+		}
 		if exp.RestartPolicy != "" && exp.RestartPolicy != act.RestartPolicy {
 			addDiff(&res, "containers", name, "restart_policy", "drifted", exp.RestartPolicy, act.RestartPolicy)
 			drifted = true
@@ -180,6 +235,11 @@ func CompareDocker(target *DockerTarget, actual *DockerSnapshot) DomainResult {
 		if exp.MemoryBytes > 0 && exp.MemoryBytes != act.MemoryBytes {
 			addDiff(&res, "containers", name, "memory_bytes", "drifted",
 				strconv.FormatInt(exp.MemoryBytes, 10), strconv.FormatInt(act.MemoryBytes, 10))
+			drifted = true
+		}
+		if exp.MinMemoryBytes > 0 && act.MemoryBytes < exp.MinMemoryBytes {
+			addDiff(&res, "containers", name, "min_memory_bytes", "drifted",
+				fmt.Sprintf(">=%d", exp.MinMemoryBytes), strconv.FormatInt(act.MemoryBytes, 10))
 			drifted = true
 		}
 		if exp.MemorySwapBytes != nil {
@@ -242,6 +302,63 @@ func CompareDocker(target *DockerTarget, actual *DockerSnapshot) DomainResult {
 		}
 		if !drifted {
 			res.Matched++
+		}
+	}
+
+	if inv := target.SandboxInvariants; inv != nil {
+		allowSet := make(map[string]bool, len(inv.UncappedRunningAllowlist))
+		for _, n := range inv.UncappedRunningAllowlist {
+			if name := strings.TrimPrefix(strings.TrimSpace(n), "/"); name != "" {
+				allowSet[name] = true
+			}
+		}
+		expectedExitedSet := make(map[string]bool, len(inv.ExpectedExitedRollbackContainers))
+		for _, n := range inv.ExpectedExitedRollbackContainers {
+			if name := strings.TrimPrefix(strings.TrimSpace(n), "/"); name != "" {
+				expectedExitedSet[name] = true
+			}
+		}
+
+		actNames := make([]string, 0, len(actMap))
+		for n := range actMap {
+			actNames = append(actNames, n)
+		}
+		slices.Sort(actNames)
+
+		for _, name := range actNames {
+			act := actMap[name]
+			state := strings.ToLower(act.State)
+			if inv.RequireMemoryLimitOnRunning && state == "running" {
+				if act.MemoryBytes <= 0 && !allowSet[name] {
+					addDiff(&res, "sandbox_invariants", name, "memory_bytes", "policy_violation", ">0", "0")
+				} else {
+					res.Matched++
+				}
+			}
+			if state == "exited" && !expectedExitedSet[name] {
+				addDiff(&res, "sandbox_invariants", name, "exited_container", "policy_violation", "not exited", act.State)
+			}
+		}
+
+		if retainRaw := strings.TrimSpace(inv.ExitedRollbackRetainUntil); retainRaw != "" {
+			retainDate, err := parseISODateUTC(retainRaw)
+			if err != nil {
+				addDiff(&res, "sandbox_invariants", "exited_rollback_retain_until", "retain_until", "policy_violation", "YYYY-MM-DD", retainRaw)
+			} else {
+				today := now.UTC().Truncate(24 * time.Hour)
+				if today.After(retainDate) {
+					exitedNames := make([]string, 0, len(expectedExitedSet))
+					for n := range expectedExitedSet {
+						exitedNames = append(exitedNames, n)
+					}
+					slices.Sort(exitedNames)
+					for _, name := range exitedNames {
+						if act, ok := actMap[name]; ok && strings.ToLower(act.State) == "exited" {
+							addDiff(&res, "sandbox_invariants", name, "exited_rollback_retain_until", "policy_violation", "<="+retainRaw, today.Format("2006-01-02"))
+						}
+					}
+				}
+			}
 		}
 	}
 

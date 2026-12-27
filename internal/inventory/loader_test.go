@@ -570,3 +570,61 @@ host_topology:
 		t.Fatalf("expected single nftables_baseline.policy issue, got %v", issues)
 	}
 }
+
+func TestLoadFilesSection(t *testing.T) {
+	dir := t.TempDir()
+	sha := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	invYAML := `
+files:
+  audited_files:
+    - path: /etc/app/settings.json
+      owner: root
+      group: root
+      mode: "0640"
+      expected_sha256: ` + sha + `
+      expected_json:
+        nested:
+          enabled: true
+        retries: 3
+    - path: /etc/app/app.ini
+      expected_ini:
+        mode: prod
+  absent_paths:
+    - /etc/app/shadow.conf
+  declared_binaries:
+    - path: /usr/local/bin/appctl
+      owner: root
+      group: root
+      mode: "0755"
+      expected_sha256: ` + sha + `
+      version_args: ["--version"]
+      expected_version_substring: "appctl 2."
+  backup_freshness:
+    - name: nightly
+      dir: /var/backups/app
+      glob: "*.tar.zst"
+      max_age_hours: 26
+      require_sha256_sidecar: true
+`
+	invPath := filepath.Join(dir, "files-host.yml")
+	if err := os.WriteFile(invPath, []byte(invYAML), 0o600); err != nil {
+		t.Fatalf("write inv: %v", err)
+	}
+	inv, err := Load(LoadOptions{HostVarsPath: invPath})
+	if err != nil {
+		t.Fatalf("Load files section: %v", err)
+	}
+	if inv.Files == nil {
+		t.Fatalf("expected inv.Files populated")
+	}
+	if len(inv.Files.AuditedFiles) != 2 || len(inv.Files.AbsentPaths) != 1 || len(inv.Files.DeclaredBinaries) != 1 || len(inv.Files.BackupFreshness) != 1 {
+		t.Fatalf("unexpected inv.Files counts: %+v", inv.Files)
+	}
+	nested, ok := inv.Files.AuditedFiles[0].ExpectedJSON["nested"].(map[string]any)
+	if !ok || nested["enabled"] != true {
+		t.Fatalf("expected normalized nested expected_json, got %#v", inv.Files.AuditedFiles[0].ExpectedJSON)
+	}
+	if issues := domain.ValidateFiles(inv.Files); len(issues) != 0 {
+		t.Fatalf("unexpected ValidateFiles issues: %v", issues)
+	}
+}

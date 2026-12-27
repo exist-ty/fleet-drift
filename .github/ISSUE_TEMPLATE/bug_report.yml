@@ -14,7 +14,7 @@ body:
     attributes:
       label: fleet-drift version
       description: Output of `fleet-drift version`
-      placeholder: fleet-drift v0.3.0 (commit=..., date=..., schema=v1)
+      placeholder: fleet-drift v0.4.0 (commit=..., date=..., schema=v1)
     validations:
       required: true
 

@@ -13,16 +13,17 @@ import (
 func TestDomainPackagePurity(t *testing.T) {
 	// Explicit stdlib allowlist: internal/domain must stay pure with zero I/O, exec, net, or YAML deps.
 	allowedImports := map[string]bool{
-		"fmt":       true,
-		"maps":      true,
-		"math":      true,
-		"net/netip": true,
-		"path":      true,
-		"regexp":    true,
-		"slices":    true,
-		"strconv":   true,
-		"strings":   true,
-		"time":      true,
+		"encoding/json": true,
+		"fmt":           true,
+		"maps":          true,
+		"math":          true,
+		"net/netip":     true,
+		"path":          true,
+		"regexp":        true,
+		"slices":        true,
+		"strconv":       true,
+		"strings":       true,
+		"time":          true,
 	}
 
 	entries, err := os.ReadDir(".")

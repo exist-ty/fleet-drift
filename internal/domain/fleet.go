@@ -62,10 +62,14 @@ func (fr *FleetReport) ComputeTotals() {
 		if h.Error != "" {
 			h.Error = Redact(h.Error)
 			h.SyncStatus = SyncUnknown
-			h.HealthStatus = HealthDegraded
+			if h.HealthStatus == "" {
+				h.HealthStatus = HealthDegraded
+			}
 			fr.ErrorHosts++
 			anyUnknown = true
-			anyDegraded = true
+			if h.HealthStatus == HealthDegraded {
+				anyDegraded = true
+			}
 			continue
 		}
 		if h.Report == nil {

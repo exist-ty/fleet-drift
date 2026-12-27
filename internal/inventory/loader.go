@@ -24,19 +24,59 @@ type LoadOptions struct {
 }
 
 type rawHostVars struct {
-	SystemdSlices      []rawSystemdSlice               `yaml:"systemd_slices"`
-	SystemdUnits       []rawSystemdUnit                `yaml:"systemd_units"`
-	AptRepos           []rawAptRepo                    `yaml:"apt_repos"`
-	AptPins            []rawAptPin                     `yaml:"apt_pins"`
-	DeclaredPackages   rawDeclaredPackages             `yaml:"declared_packages"`
-	Docker             *rawDockerSection               `yaml:"docker"`
-	ContainerCaps      map[string]rawContainerCap      `yaml:"container_caps"`
-	ExpectedContainers map[string]rawExpectedContainer `yaml:"expected_containers"`
-	PostgresClusters   []rawPostgresCluster            `yaml:"postgres_clusters"`
-	PgBouncerConfig    *rawPgBouncerConfig             `yaml:"pgbouncer_config"`
-	NginxConfig        *rawNginxConfig                 `yaml:"nginx_config"`
-	CaddyConfig        *rawCaddyConfig                 `yaml:"caddy_config"`
-	DriftIgnores       []rawIgnoreRule                 `yaml:"drift_ignores"`
+	SystemdSlices             []rawSystemdSlice               `yaml:"systemd_slices"`
+	SystemdUnits              []rawSystemdUnit                `yaml:"systemd_units"`
+	AptRepos                  []rawAptRepo                    `yaml:"apt_repos"`
+	AptPins                   []rawAptPin                     `yaml:"apt_pins"`
+	DeclaredPackages          rawDeclaredPackages             `yaml:"declared_packages"`
+	ManualPackages            []string                        `yaml:"manual_packages"`
+	KernelWaiver              *rawKernelWaiver                `yaml:"kernel_waiver"`
+	MaxPendingSecurityUpdates *int                            `yaml:"max_pending_security_updates"`
+	Docker                    *rawDockerSection               `yaml:"docker"`
+	ContainerCaps             map[string]rawContainerCap      `yaml:"container_caps"`
+	ExpectedContainers        map[string]rawExpectedContainer `yaml:"expected_containers"`
+	PostgresClusters          []rawPostgresCluster            `yaml:"postgres_clusters"`
+	PgBouncerConfig           *rawPgBouncerConfig             `yaml:"pgbouncer_config"`
+	NginxConfig               *rawNginxConfig                 `yaml:"nginx_config"`
+	CaddyConfig               *rawCaddyConfig                 `yaml:"caddy_config"`
+	Files                     *rawFilesConfig                 `yaml:"files"`
+	DriftIgnores              []rawIgnoreRule                 `yaml:"drift_ignores"`
+}
+
+type rawFilesConfig struct {
+	AuditedFiles     []rawAuditedFileTarget     `yaml:"audited_files"`
+	AbsentPaths      []string                   `yaml:"absent_paths"`
+	DeclaredBinaries []rawDeclaredBinaryTarget  `yaml:"declared_binaries"`
+	BackupFreshness  []rawBackupFreshnessTarget `yaml:"backup_freshness"`
+}
+
+type rawAuditedFileTarget struct {
+	Path           string            `yaml:"path"`
+	Owner          string            `yaml:"owner"`
+	Group          string            `yaml:"group"`
+	Mode           string            `yaml:"mode"`
+	PresenceOnly   bool              `yaml:"presence_only"`
+	ExpectedSHA256 string            `yaml:"expected_sha256"`
+	ExpectedJSON   map[string]any    `yaml:"expected_json"`
+	ExpectedINI    map[string]string `yaml:"expected_ini"`
+}
+
+type rawDeclaredBinaryTarget struct {
+	Path                     string   `yaml:"path"`
+	Owner                    string   `yaml:"owner"`
+	Group                    string   `yaml:"group"`
+	Mode                     string   `yaml:"mode"`
+	ExpectedSHA256           string   `yaml:"expected_sha256"`
+	VersionArgs              []string `yaml:"version_args"`
+	ExpectedVersionSubstring string   `yaml:"expected_version_substring"`
+}
+
+type rawBackupFreshnessTarget struct {
+	Name                 string  `yaml:"name"`
+	Dir                  string  `yaml:"dir"`
+	Glob                 string  `yaml:"glob"`
+	MaxAgeHours          float64 `yaml:"max_age_hours"`
+	RequireSHA256Sidecar bool    `yaml:"require_sha256_sidecar"`
 }
 
 type rawCaddyConfig struct {
@@ -335,6 +375,7 @@ type rawSystemdSlice struct {
 	Name             string `yaml:"name"`
 	CPUWeight        int    `yaml:"cpu_weight"`
 	IOWeight         int    `yaml:"io_weight"`
+	MemoryLow        string `yaml:"memory_low"`
 	MemoryHigh       string `yaml:"memory_high"`
 	MemoryMax        string `yaml:"memory_max"`
 	MemorySwapMax    string `yaml:"memory_swap_max"`
@@ -344,33 +385,50 @@ type rawSystemdSlice struct {
 }
 
 type rawSystemdUnit struct {
-	Name                    string `yaml:"name"`
-	Slice                   string `yaml:"slice"`
-	ManageSlice             *bool  `yaml:"manage_slice"`
-	ManageRestart           *bool  `yaml:"manage_restart"`
-	ManageNoNewPrivileges   *bool  `yaml:"manage_no_new_privileges"`
-	CPUWeight               int    `yaml:"cpu_weight"`
-	IOWeight                int    `yaml:"io_weight"`
-	MemoryHigh              string `yaml:"memory_high"`
-	MemoryMax               string `yaml:"memory_max"`
-	MemorySwapMax           string `yaml:"memory_swap_max"`
-	TasksMax                int    `yaml:"tasks_max"`
-	TimeoutStopSec          string `yaml:"timeout_stop_sec"`
-	Restart                 string `yaml:"restart"`
-	ActiveState             string `yaml:"active_state"`
-	SubState                string `yaml:"sub_state"`
-	NoNewPrivileges         *bool  `yaml:"no_new_privileges"`
-	SecurityProfile         string `yaml:"security_profile"`
-	PrivateDevices          *bool  `yaml:"private_devices"`
-	ProtectKernelTunables   *bool  `yaml:"protect_kernel_tunables"`
-	ProtectKernelModules    *bool  `yaml:"protect_kernel_modules"`
-	ProtectKernelLogs       *bool  `yaml:"protect_kernel_logs"`
-	ProtectClock            *bool  `yaml:"protect_clock"`
-	ProtectHostname         *bool  `yaml:"protect_hostname"`
-	RestrictRealtime        *bool  `yaml:"restrict_realtime"`
-	LockPersonality         *bool  `yaml:"lock_personality"`
-	SystemCallArchitectures string `yaml:"system_call_architectures"`
-	RestrictAddressFamilies string `yaml:"restrict_address_families"`
+	Name                    string            `yaml:"name"`
+	LoadState               string            `yaml:"load_state"`
+	UnitFileState           string            `yaml:"unit_file_state"`
+	OnFailure               string            `yaml:"on_failure"`
+	Slice                   string            `yaml:"slice"`
+	ManageSlice             *bool             `yaml:"manage_slice"`
+	ManageRestart           *bool             `yaml:"manage_restart"`
+	ManageNoNewPrivileges   *bool             `yaml:"manage_no_new_privileges"`
+	CPUWeight               int               `yaml:"cpu_weight"`
+	IOWeight                int               `yaml:"io_weight"`
+	MemoryHigh              string            `yaml:"memory_high"`
+	MemoryMax               string            `yaml:"memory_max"`
+	MemorySwapMax           string            `yaml:"memory_swap_max"`
+	TasksMax                int               `yaml:"tasks_max"`
+	TimeoutStopSec          string            `yaml:"timeout_stop_sec"`
+	Nice                    *int              `yaml:"nice"`
+	StateDirectory          string            `yaml:"state_directory"`
+	Environment             map[string]string `yaml:"environment"`
+	OnCalendar              string            `yaml:"on_calendar"`
+	Persistent              *bool             `yaml:"persistent"`
+	RandomizedDelaySec      string            `yaml:"randomized_delay_sec"`
+	OnBootSec               string            `yaml:"on_boot_sec"`
+	OnUnitActiveSec         string            `yaml:"on_unit_active_sec"`
+	Restart                 string            `yaml:"restart"`
+	ActiveState             string            `yaml:"active_state"`
+	SubState                string            `yaml:"sub_state"`
+	NoNewPrivileges         *bool             `yaml:"no_new_privileges"`
+	SecurityProfile         string            `yaml:"security_profile"`
+	PrivateDevices          *bool             `yaml:"private_devices"`
+	ProtectKernelTunables   *bool             `yaml:"protect_kernel_tunables"`
+	ProtectKernelModules    *bool             `yaml:"protect_kernel_modules"`
+	ProtectKernelLogs       *bool             `yaml:"protect_kernel_logs"`
+	ProtectClock            *bool             `yaml:"protect_clock"`
+	ProtectHostname         *bool             `yaml:"protect_hostname"`
+	RestrictRealtime        *bool             `yaml:"restrict_realtime"`
+	LockPersonality         *bool             `yaml:"lock_personality"`
+	SystemCallArchitectures string            `yaml:"system_call_architectures"`
+	RestrictAddressFamilies string            `yaml:"restrict_address_families"`
+}
+
+type rawKernelWaiver struct {
+	CurrentRunning string `yaml:"current_running"`
+	TargetVersion  string `yaml:"target_version"`
+	Expires        string `yaml:"expires"`
 }
 
 type rawAptRepo struct {
@@ -494,24 +552,35 @@ type rawDockerFile struct {
 }
 
 type rawDockerSection struct {
-	Containers []rawDockerContainer `yaml:"containers"`
+	Containers        []rawDockerContainer        `yaml:"containers"`
+	SandboxInvariants *rawDockerSandboxInvariants `yaml:"sandbox_invariants"`
+}
+
+type rawDockerSandboxInvariants struct {
+	RequireMemoryLimitOnRunning      bool     `yaml:"require_memory_limit_on_running"`
+	UncappedRunningAllowlist         []string `yaml:"uncapped_running_allowlist"`
+	ExpectedExitedRollbackContainers []string `yaml:"expected_exited_rollback_containers"`
+	ExitedRollbackRetainUntil        string   `yaml:"exited_rollback_retain_until"`
 }
 
 type rawDockerContainer struct {
-	Name               string `yaml:"name"`
-	Image              string `yaml:"image"`
-	RequireDigestPin   bool   `yaml:"require_digest_pin"`
-	ExpectedState      string `yaml:"expected_state"`
-	RequireHealthcheck bool   `yaml:"require_healthcheck"`
-	ExpectedHealth     string `yaml:"expected_health"`
-	RestartPolicy      string `yaml:"restart_policy"`
-	MemoryBytes        int64  `yaml:"memory_bytes"`
-	MemorySwapBytes    *int64 `yaml:"memory_swap_bytes"`
-	NanoCPUs           int64  `yaml:"nano_cpus"`
-	PidsLimit          *int64 `yaml:"pids_limit"`
-	CgroupParent       string `yaml:"cgroup_parent"`
-	OomScoreAdj        *int   `yaml:"oom_score_adj"`
-	StopTimeoutSeconds *int   `yaml:"stop_timeout_seconds"`
+	Name                 string `yaml:"name"`
+	Image                string `yaml:"image"`
+	ImagePrefix          string `yaml:"image_prefix"`
+	RequireDigestPin     bool   `yaml:"require_digest_pin"`
+	ExpectedState        string `yaml:"expected_state"`
+	RequireHealthcheck   bool   `yaml:"require_healthcheck"`
+	ExpectedHealth       string `yaml:"expected_health"`
+	HealthcheckSubstring string `yaml:"healthcheck_substring"`
+	RestartPolicy        string `yaml:"restart_policy"`
+	MemoryBytes          int64  `yaml:"memory_bytes"`
+	MinMemoryBytes       int64  `yaml:"min_memory_bytes"`
+	MemorySwapBytes      *int64 `yaml:"memory_swap_bytes"`
+	NanoCPUs             int64  `yaml:"nano_cpus"`
+	PidsLimit            *int64 `yaml:"pids_limit"`
+	CgroupParent         string `yaml:"cgroup_parent"`
+	OomScoreAdj          *int   `yaml:"oom_score_adj"`
+	StopTimeoutSeconds   *int   `yaml:"stop_timeout_seconds"`
 }
 
 type rawContainerCap struct {
@@ -556,8 +625,9 @@ func Load(opts LoadOptions) (*domain.TargetInventory, error) {
 		if len(hv.SystemdSlices) > 0 || len(hv.SystemdUnits) > 0 {
 			inv.Systemd = convertSystemd(hv.SystemdSlices, hv.SystemdUnits)
 		}
-		if len(hv.AptRepos) > 0 || len(hv.AptPins) > 0 || len(hv.DeclaredPackages) > 0 {
-			inv.Pkg = convertPkg(hv.AptRepos, hv.AptPins, hv.DeclaredPackages)
+		if len(hv.AptRepos) > 0 || len(hv.AptPins) > 0 || len(hv.DeclaredPackages) > 0 ||
+			len(hv.ManualPackages) > 0 || hv.KernelWaiver != nil || hv.MaxPendingSecurityUpdates != nil {
+			inv.Pkg = convertPkg(hv.AptRepos, hv.AptPins, hv.DeclaredPackages, hv.ManualPackages, hv.KernelWaiver, hv.MaxPendingSecurityUpdates)
 		}
 		dockerTarget, err := convertDockerSources(hv.Docker, hv.ContainerCaps, hv.ExpectedContainers, inv.Docker)
 		if err != nil {
@@ -583,6 +653,9 @@ func Load(opts LoadOptions) (*domain.TargetInventory, error) {
 		}
 		if hv.CaddyConfig != nil {
 			inv.Caddy = convertCaddy(hv.CaddyConfig)
+		}
+		if hv.Files != nil {
+			inv.Files = convertFiles(hv.Files)
 		}
 		if len(hv.DriftIgnores) > 0 {
 			inv.Ignores = convertIgnores(hv.DriftIgnores)
@@ -678,6 +751,7 @@ func convertSystemd(rawSlices []rawSystemdSlice, rawUnits []rawSystemdUnit) *dom
 			Name:             strings.TrimSpace(s.Name),
 			CPUWeight:        s.CPUWeight,
 			IOWeight:         s.IOWeight,
+			MemoryLow:        strings.TrimSpace(s.MemoryLow),
 			MemoryHigh:       strings.TrimSpace(s.MemoryHigh),
 			MemoryMax:        strings.TrimSpace(s.MemoryMax),
 			MemorySwapMax:    strings.TrimSpace(s.MemorySwapMax),
@@ -687,8 +761,18 @@ func convertSystemd(rawSlices []rawSystemdSlice, rawUnits []rawSystemdUnit) *dom
 		})
 	}
 	for _, u := range rawUnits {
+		var envMap map[string]string
+		if len(u.Environment) > 0 {
+			envMap = make(map[string]string, len(u.Environment))
+			for k, v := range u.Environment {
+				envMap[strings.TrimSpace(k)] = v
+			}
+		}
 		out.Units = append(out.Units, domain.SystemdUnit{
 			Name:                    strings.TrimSpace(u.Name),
+			LoadState:               strings.TrimSpace(u.LoadState),
+			UnitFileState:           strings.TrimSpace(u.UnitFileState),
+			OnFailure:               strings.TrimSpace(u.OnFailure),
 			Slice:                   strings.TrimSpace(u.Slice),
 			ManageSlice:             u.ManageSlice,
 			ManageRestart:           u.ManageRestart,
@@ -700,6 +784,14 @@ func convertSystemd(rawSlices []rawSystemdSlice, rawUnits []rawSystemdUnit) *dom
 			MemorySwapMax:           strings.TrimSpace(u.MemorySwapMax),
 			TasksMax:                u.TasksMax,
 			TimeoutStopSec:          strings.TrimSpace(u.TimeoutStopSec),
+			Nice:                    cloneIntPtr(u.Nice),
+			StateDirectory:          strings.TrimSpace(u.StateDirectory),
+			Environment:             envMap,
+			OnCalendar:              strings.TrimSpace(u.OnCalendar),
+			Persistent:              u.Persistent,
+			RandomizedDelaySec:      strings.TrimSpace(u.RandomizedDelaySec),
+			OnBootSec:               strings.TrimSpace(u.OnBootSec),
+			OnUnitActiveSec:         strings.TrimSpace(u.OnUnitActiveSec),
 			Restart:                 strings.TrimSpace(u.Restart),
 			ActiveState:             strings.TrimSpace(u.ActiveState),
 			SubState:                strings.TrimSpace(u.SubState),
@@ -720,11 +812,25 @@ func convertSystemd(rawSlices []rawSystemdSlice, rawUnits []rawSystemdUnit) *dom
 	return out
 }
 
-func convertPkg(rawRepos []rawAptRepo, rawPins []rawAptPin, rawPkgs []rawDeclaredPackage) *domain.PkgTarget {
+func convertPkg(rawRepos []rawAptRepo, rawPins []rawAptPin, rawPkgs []rawDeclaredPackage, rawManual []string, rawWaiver *rawKernelWaiver, rawMaxSec *int) *domain.PkgTarget {
 	out := &domain.PkgTarget{
-		Repos:    make([]domain.AptRepo, 0, len(rawRepos)),
-		Pins:     make([]domain.AptPin, 0, len(rawPins)),
-		Packages: make([]domain.DeclaredPackage, 0, len(rawPkgs)),
+		Repos:                     make([]domain.AptRepo, 0, len(rawRepos)),
+		Pins:                      make([]domain.AptPin, 0, len(rawPins)),
+		Packages:                  make([]domain.DeclaredPackage, 0, len(rawPkgs)),
+		MaxPendingSecurityUpdates: cloneIntPtr(rawMaxSec),
+	}
+	if len(rawManual) > 0 {
+		out.ManualPackages = make([]string, 0, len(rawManual))
+		for _, m := range rawManual {
+			out.ManualPackages = append(out.ManualPackages, strings.TrimSpace(m))
+		}
+	}
+	if rawWaiver != nil {
+		out.KernelWaiver = &domain.KernelWaiverTarget{
+			CurrentRunning: strings.TrimSpace(rawWaiver.CurrentRunning),
+			TargetVersion:  strings.TrimSpace(rawWaiver.TargetVersion),
+			Expires:        strings.TrimSpace(rawWaiver.Expires),
+		}
 	}
 	for _, r := range rawRepos {
 		out.Repos = append(out.Repos, domain.AptRepo{
@@ -926,20 +1032,23 @@ func convertDockerSources(
 	if raw != nil {
 		for _, c := range raw.Containers {
 			t := domain.DockerContainerTarget{
-				Name:               strings.TrimPrefix(strings.TrimSpace(c.Name), "/"),
-				Image:              strings.TrimSpace(c.Image),
-				RequireDigestPin:   c.RequireDigestPin,
-				ExpectedState:      strings.TrimSpace(c.ExpectedState),
-				RequireHealthcheck: c.RequireHealthcheck,
-				ExpectedHealth:     strings.TrimSpace(c.ExpectedHealth),
-				RestartPolicy:      strings.TrimSpace(c.RestartPolicy),
-				MemoryBytes:        c.MemoryBytes,
-				MemorySwapBytes:    cloneInt64Ptr(c.MemorySwapBytes),
-				NanoCPUs:           c.NanoCPUs,
-				PidsLimit:          cloneInt64Ptr(c.PidsLimit),
-				CgroupParent:       strings.TrimSpace(c.CgroupParent),
-				OomScoreAdj:        cloneIntPtr(c.OomScoreAdj),
-				StopTimeoutSeconds: cloneIntPtr(c.StopTimeoutSeconds),
+				Name:                 strings.TrimPrefix(strings.TrimSpace(c.Name), "/"),
+				Image:                strings.TrimSpace(c.Image),
+				ImagePrefix:          strings.TrimSpace(c.ImagePrefix),
+				RequireDigestPin:     c.RequireDigestPin,
+				ExpectedState:        strings.TrimSpace(c.ExpectedState),
+				RequireHealthcheck:   c.RequireHealthcheck,
+				ExpectedHealth:       strings.TrimSpace(c.ExpectedHealth),
+				HealthcheckSubstring: strings.TrimSpace(c.HealthcheckSubstring),
+				RestartPolicy:        strings.TrimSpace(c.RestartPolicy),
+				MemoryBytes:          c.MemoryBytes,
+				MinMemoryBytes:       c.MinMemoryBytes,
+				MemorySwapBytes:      cloneInt64Ptr(c.MemorySwapBytes),
+				NanoCPUs:             c.NanoCPUs,
+				PidsLimit:            cloneInt64Ptr(c.PidsLimit),
+				CgroupParent:         strings.TrimSpace(c.CgroupParent),
+				OomScoreAdj:          cloneIntPtr(c.OomScoreAdj),
+				StopTimeoutSeconds:   cloneIntPtr(c.StopTimeoutSeconds),
 			}
 			if err := mergeDockerContainer(byName, t); err != nil {
 				return nil, err
@@ -998,9 +1107,10 @@ func convertDockerSources(
 			OomScoreAdj:        cloneIntPtr(c.ExpectedOomScoreAdj),
 			RequireDigestPin:   c.RequireDigestPin,
 		}
-		// Never collect .Config.Healthcheck.Test (args may carry secrets); enforce healthcheck presence only.
-		if strings.TrimSpace(c.ExpectedHealthcheckSubstring) != "" {
+		// .Config.Healthcheck.Test is collected and passed through domain.Redact before storage.
+		if hc := strings.TrimSpace(c.ExpectedHealthcheckSubstring); hc != "" {
 			t.RequireHealthcheck = true
+			t.HealthcheckSubstring = hc
 		}
 		if err := mergeDockerContainer(byName, t); err != nil {
 			return nil, err
@@ -1018,6 +1128,26 @@ func convertDockerSources(
 	for _, n := range names {
 		out.Containers = append(out.Containers, byName[n])
 	}
+	if existing != nil && existing.SandboxInvariants != nil {
+		out.SandboxInvariants = existing.SandboxInvariants
+	}
+	if raw != nil && raw.SandboxInvariants != nil {
+		inv := raw.SandboxInvariants
+		allow := make([]string, 0, len(inv.UncappedRunningAllowlist))
+		for _, a := range inv.UncappedRunningAllowlist {
+			allow = append(allow, strings.TrimPrefix(strings.TrimSpace(a), "/"))
+		}
+		exited := make([]string, 0, len(inv.ExpectedExitedRollbackContainers))
+		for _, e := range inv.ExpectedExitedRollbackContainers {
+			exited = append(exited, strings.TrimPrefix(strings.TrimSpace(e), "/"))
+		}
+		out.SandboxInvariants = &domain.DockerSandboxInvariants{
+			RequireMemoryLimitOnRunning:      inv.RequireMemoryLimitOnRunning,
+			UncappedRunningAllowlist:         allow,
+			ExpectedExitedRollbackContainers: exited,
+			ExitedRollbackRetainUntil:        strings.TrimSpace(inv.ExitedRollbackRetainUntil),
+		}
+	}
 	return out, nil
 }
 
@@ -1034,6 +1164,12 @@ func mergeDockerContainer(byName map[string]domain.DockerContainerTarget, incomi
 			return fmt.Errorf("conflicting duplicate container %q field image: %q vs %q", name, prev.Image, incoming.Image)
 		}
 		prev.Image = incoming.Image
+	}
+	if incoming.ImagePrefix != "" {
+		if prev.ImagePrefix != "" && prev.ImagePrefix != incoming.ImagePrefix {
+			return fmt.Errorf("conflicting duplicate container %q field image_prefix: %q vs %q", name, prev.ImagePrefix, incoming.ImagePrefix)
+		}
+		prev.ImagePrefix = incoming.ImagePrefix
 	}
 	if incoming.RequireDigestPin {
 		prev.RequireDigestPin = true
@@ -1053,6 +1189,12 @@ func mergeDockerContainer(byName map[string]domain.DockerContainerTarget, incomi
 		}
 		prev.ExpectedHealth = incoming.ExpectedHealth
 	}
+	if incoming.HealthcheckSubstring != "" {
+		if prev.HealthcheckSubstring != "" && prev.HealthcheckSubstring != incoming.HealthcheckSubstring {
+			return fmt.Errorf("conflicting duplicate container %q field healthcheck_substring: %q vs %q", name, prev.HealthcheckSubstring, incoming.HealthcheckSubstring)
+		}
+		prev.HealthcheckSubstring = incoming.HealthcheckSubstring
+	}
 	if incoming.RestartPolicy != "" {
 		if prev.RestartPolicy != "" && prev.RestartPolicy != incoming.RestartPolicy {
 			return fmt.Errorf("conflicting duplicate container %q field restart_policy: %q vs %q", name, prev.RestartPolicy, incoming.RestartPolicy)
@@ -1064,6 +1206,12 @@ func mergeDockerContainer(byName map[string]domain.DockerContainerTarget, incomi
 			return fmt.Errorf("conflicting duplicate container %q field memory_bytes: %d vs %d", name, prev.MemoryBytes, incoming.MemoryBytes)
 		}
 		prev.MemoryBytes = incoming.MemoryBytes
+	}
+	if incoming.MinMemoryBytes != 0 {
+		if prev.MinMemoryBytes != 0 && prev.MinMemoryBytes != incoming.MinMemoryBytes {
+			return fmt.Errorf("conflicting duplicate container %q field min_memory_bytes: %d vs %d", name, prev.MinMemoryBytes, incoming.MinMemoryBytes)
+		}
+		prev.MinMemoryBytes = incoming.MinMemoryBytes
 	}
 	if incoming.MemorySwapBytes != nil {
 		if prev.MemorySwapBytes != nil && *prev.MemorySwapBytes != *incoming.MemorySwapBytes {
@@ -1416,6 +1564,65 @@ func convertCaddy(raw *rawCaddyConfig) *domain.CaddyTarget {
 		ManagedFiles: managed,
 		ValidateCmd:  raw.ValidateCmd,
 		TLSCerts:     certs,
+	}
+}
+
+func convertFiles(raw *rawFilesConfig) *domain.FilesTarget {
+	audited := make([]domain.AuditedFileTarget, 0, len(raw.AuditedFiles))
+	for _, f := range raw.AuditedFiles {
+		var iniMap map[string]string
+		if f.ExpectedINI != nil {
+			iniMap = make(map[string]string, len(f.ExpectedINI))
+			for k, v := range f.ExpectedINI {
+				iniMap[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
+		audited = append(audited, domain.AuditedFileTarget{
+			Path:           strings.TrimSpace(f.Path),
+			Owner:          strings.TrimSpace(f.Owner),
+			Group:          strings.TrimSpace(f.Group),
+			Mode:           strings.TrimSpace(f.Mode),
+			PresenceOnly:   f.PresenceOnly,
+			ExpectedSHA256: strings.TrimSpace(f.ExpectedSHA256),
+			ExpectedJSON:   normalizeAnyMap(f.ExpectedJSON),
+			ExpectedINI:    iniMap,
+		})
+	}
+	absent := make([]string, 0, len(raw.AbsentPaths))
+	for _, p := range raw.AbsentPaths {
+		absent = append(absent, strings.TrimSpace(p))
+	}
+	bins := make([]domain.DeclaredBinaryTarget, 0, len(raw.DeclaredBinaries))
+	for _, b := range raw.DeclaredBinaries {
+		var args []string
+		if len(b.VersionArgs) > 0 {
+			args = append([]string(nil), b.VersionArgs...)
+		}
+		bins = append(bins, domain.DeclaredBinaryTarget{
+			Path:                     strings.TrimSpace(b.Path),
+			Owner:                    strings.TrimSpace(b.Owner),
+			Group:                    strings.TrimSpace(b.Group),
+			Mode:                     strings.TrimSpace(b.Mode),
+			ExpectedSHA256:           strings.TrimSpace(b.ExpectedSHA256),
+			VersionArgs:              args,
+			ExpectedVersionSubstring: b.ExpectedVersionSubstring,
+		})
+	}
+	backups := make([]domain.BackupFreshnessTarget, 0, len(raw.BackupFreshness))
+	for _, bf := range raw.BackupFreshness {
+		backups = append(backups, domain.BackupFreshnessTarget{
+			Name:                 strings.TrimSpace(bf.Name),
+			Dir:                  strings.TrimSpace(bf.Dir),
+			Glob:                 bf.Glob,
+			MaxAgeHours:          bf.MaxAgeHours,
+			RequireSHA256Sidecar: bf.RequireSHA256Sidecar,
+		})
+	}
+	return &domain.FilesTarget{
+		AuditedFiles:     audited,
+		AbsentPaths:      absent,
+		DeclaredBinaries: bins,
+		BackupFreshness:  backups,
 	}
 }
 

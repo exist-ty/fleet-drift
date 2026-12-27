@@ -15,7 +15,7 @@ import (
 	"github.com/exist-ty/fleet-drift/internal/transport"
 )
 
-const maxConcurrentDomains = 9
+const maxConcurrentDomains = 10
 
 // Validate runs all declarative policy checks across the loaded TargetInventory.
 func Validate(inv *domain.TargetInventory) []domain.ValidationIssue {
@@ -36,6 +36,7 @@ func Validate(inv *domain.TargetInventory) []domain.ValidationIssue {
 	issues = append(issues, domain.ValidateNginx(inv.Nginx)...)
 	issues = append(issues, domain.ValidateServerConfigs(inv.ServerConfigs)...)
 	issues = append(issues, domain.ValidateCaddy(inv.Caddy)...)
+	issues = append(issues, domain.ValidateFiles(inv.Files)...)
 	issues = append(issues, domain.ValidateIgnoreRules(inv.Ignores)...)
 	return issues
 }
@@ -79,27 +80,47 @@ func Check(ctx context.Context, inv *domain.TargetInventory, runner transport.Ru
 				return err
 			}
 			var res domain.DomainResult
-			switch dom {
-			case domain.DomainHostTopology:
-				res = domain.CompareHostTopology(inv.HostTopology, snap.HostTopology)
-			case domain.DomainSystemd:
-				res = domain.CompareSystemd(inv.Systemd, snap.Systemd)
-			case domain.DomainPkg:
-				res = domain.ComparePkg(inv.Pkg, snap.Pkg)
-			case domain.DomainDocker:
-				res = domain.CompareDocker(inv.Docker, snap.Docker)
-			case domain.DomainPostgres:
-				res = domain.ComparePostgres(inv.Postgres, snap.Postgres)
-			case domain.DomainPgBouncer:
-				res = domain.ComparePgBouncer(inv.PgBouncer, snap.PgBouncer)
-			case domain.DomainNginx:
-				res = domain.CompareNginx(inv.Nginx, snap.Nginx)
-			case domain.DomainServerConfigs:
-				res = domain.CompareServerConfigs(inv.ServerConfigs, snap.ServerConfigs)
-			case domain.DomainCaddy:
-				res = domain.CompareCaddy(inv.Caddy, snap.Caddy)
-			default:
-				return fmt.Errorf("unsupported domain %q", dom)
+			if errMsg := snap.DomainErrors[dom]; errMsg != "" {
+				res = domain.DomainResult{
+					Domain:       dom,
+					SyncStatus:   domain.SyncUnknown,
+					HealthStatus: domain.HealthDegraded,
+					Diffs: []domain.Diff{{
+						Key:      domain.ResourceKey{Domain: dom, Kind: "collector", Name: string(dom)},
+						Domain:   dom,
+						Section:  "collector",
+						Target:   string(dom),
+						Field:    "collect",
+						Status:   "failed",
+						Expected: "ok",
+						Actual:   domain.Redact(errMsg),
+					}},
+				}
+			} else {
+				switch dom {
+				case domain.DomainHostTopology:
+					res = domain.CompareHostTopology(inv.HostTopology, snap.HostTopology)
+				case domain.DomainSystemd:
+					res = domain.CompareSystemd(inv.Systemd, snap.Systemd)
+				case domain.DomainPkg:
+					res = domain.ComparePkg(inv.Pkg, snap.Pkg)
+				case domain.DomainDocker:
+					res = domain.CompareDocker(inv.Docker, snap.Docker)
+				case domain.DomainPostgres:
+					res = domain.ComparePostgres(inv.Postgres, snap.Postgres)
+				case domain.DomainPgBouncer:
+					res = domain.ComparePgBouncer(inv.PgBouncer, snap.PgBouncer)
+				case domain.DomainNginx:
+					res = domain.CompareNginx(inv.Nginx, snap.Nginx)
+				case domain.DomainServerConfigs:
+					res = domain.CompareServerConfigs(inv.ServerConfigs, snap.ServerConfigs)
+				case domain.DomainCaddy:
+					res = domain.CompareCaddy(inv.Caddy, snap.Caddy)
+				case domain.DomainFiles:
+					res = domain.CompareFiles(inv.Files, snap.Files)
+				default:
+					return fmt.Errorf("unsupported domain %q", dom)
+				}
 			}
 			domain.ApplyIgnores(now, inv.Ignores, &res)
 			results[idx] = res

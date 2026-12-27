@@ -224,9 +224,8 @@ func TestNginxCollectorRegularFileGuardAndSyntaxFailure(t *testing.T) {
 	fx := &statusFakeExec{
 		fakeExec: fakeExec{
 			outputs: map[string]string{
-				"/usr/bin/ls -1":        "app.conf\ninternal-secret.inc\n",
-				"/usr/bin/stat -c":      "regular file|644|root|root|/etc/nginx/conf.d/app.conf\n",
-				"/usr/bin/sha256sum --": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  /etc/nginx/conf.d/app.conf\n",
+				"/usr/bin/ls -1":   "app.conf\ninternal-secret.inc\n",
+				"/usr/bin/stat -c": "regular file|644|root|root|/etc/nginx/conf.d/app.conf\n",
 			},
 		},
 		statusRC:  1,
@@ -240,20 +239,28 @@ func TestNginxCollectorRegularFileGuardAndSyntaxFailure(t *testing.T) {
 			ExternalSecretFiles: []string{"/etc/nginx/conf.d/internal-secret.inc"},
 		},
 	}
-	snap, err := collectNginx(context.Background(), fx, prof)
+	var hashedPaths []string
+	mockHash := func(p string) (string, error) {
+		hashedPaths = append(hashedPaths, p)
+		return strings.Repeat("b", 64), nil
+	}
+	snap, err := collectNginxWithHasher(context.Background(), fx, prof, mockHash)
 	if err != nil {
 		t.Fatalf("collectNginx: %v", err)
 	}
 	if snap.NginxTRC == nil || *snap.NginxTRC != 1 {
 		t.Fatalf("expected nginx -t rc=1 captured in snapshot, got %v", snap.NginxTRC)
 	}
+	if len(hashedPaths) != 1 || hashedPaths[0] != "/etc/nginx/conf.d/app.conf" {
+		t.Fatalf("nginx collector MUST only hash managed files, got %v", hashedPaths)
+	}
 	for _, call := range fx.calls {
-		if call[0] == "/usr/bin/sha256sum" && strings.Contains(strings.Join(call, " "), "internal-secret.inc") {
-			t.Fatalf("nginx collector MUST NOT hash external_secret_files: %v", call)
+		if call[0] == "/usr/bin/sha256sum" {
+			t.Fatalf("nginx collector MUST NOT invoke /usr/bin/sha256sum: %v", call)
 		}
 	}
 
-	// [N-3] Refuse sha256sum on non-regular files (e.g. symlink).
+	// [N-3] Refuse hash on non-regular files (e.g. symlink).
 	symFX := &statusFakeExec{
 		fakeExec: fakeExec{
 			outputs: map[string]string{
@@ -262,8 +269,8 @@ func TestNginxCollectorRegularFileGuardAndSyntaxFailure(t *testing.T) {
 			},
 		},
 	}
-	if _, err := collectNginx(context.Background(), symFX, prof); err == nil {
-		t.Fatal("expected collectNginx to refuse sha256sum on symbolic link")
+	if _, err := collectNginxWithHasher(context.Background(), symFX, prof, mockHash); err == nil {
+		t.Fatal("expected collectNginx to refuse sha256 on symbolic link")
 	}
 }
 

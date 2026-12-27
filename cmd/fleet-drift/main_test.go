@@ -134,6 +134,19 @@ func TestCLISubcommandsAndExitCodes(t *testing.T) {
 		t.Fatalf("expected sibling host to finish despite error, got: %s", out.String())
 	}
 
+	// --fleet-timeout validation and usage with --fleet.
+	if code := run([]string{"check", "--inventory", validInv, "--snapshot", cleanSnap, "--fleet-timeout", "2m"}, &out, &errBuf); code != exitError {
+		t.Fatalf("--fleet-timeout without --fleet exit = %d, want 1", code)
+	}
+	if code := run([]string{"check", "--fleet", fleetClean, "--fleet-timeout", "0s"}, &out, &errBuf); code != exitError {
+		t.Fatalf("invalid --fleet-timeout exit = %d, want 1", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"check", "--fleet", fleetClean, "--fleet-timeout", "2m", "--timeout", "30s"}, &out, &errBuf); code != exitOK {
+		t.Fatalf("fleet with --fleet-timeout exit = %d, stderr=%s", code, errBuf.String())
+	}
+
 	// Wave 2C: --server-configs forbidden key exits 2 without leaking secret value; apply_live exits 1.
 	scForbidden := filepath.Join(dir, "sc-forbidden.yml")
 	if err := os.WriteFile(scForbidden, []byte("server_configs:\n  redis:\n    conf_path: /etc/redis/app.conf\n    manage_mode: audit_only\n    requirepass: \"ULTRA_SECRET_VALUE\"\n"), 0o600); err != nil {

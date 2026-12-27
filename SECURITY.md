@@ -6,8 +6,8 @@
 
 | Version | Supported |
 |---|---|
-| `v0.3.x` (latest minor release) | Yes |
-| `< v0.3.0` | No — please upgrade to the latest release |
+| `v0.4.x` (latest minor release) | Yes |
+| `< v0.4.0` | No — please upgrade to the latest release |
 
 ## Security Model Summary
 
@@ -21,7 +21,7 @@
   - strict YAML decoding (`KnownFields(true)`) and field validation.
 - **SSH injection guards**: `transport.SSHRunner` validates the target host alias, canonical collector binary path, and remote `--profile` path (`^/etc/fleet-drift/[A-Za-z0-9._/-]+\.ya?ml$`, rejecting `..` and `//`) and passes `BatchMode=yes`, `StrictHostKeyChecking=yes`, `ConnectTimeout=10`, and `--`.
 - **No container or file secrets**:
-  - `docker inspect` uses a hardcoded safe JSON template — `.Config.Env`, `.Mounts`, `.HostConfig.Binds`, and `.Config.Healthcheck.Test` are never collected or accepted.
+  - `docker inspect` uses a hardcoded safe JSON template — `.Config.Env`, `.Mounts`, and `.HostConfig.Binds` are never collected or accepted, and `.Config.Healthcheck.Test` is passed through `domain.Redact` before storage.
   - PgBouncer `userlist.txt` is streamed in memory (`O_NONBLOCK`) line-by-line to compute line count, role names, and SHA-256 digest (each line buffer is cleared immediately) without storing, returning, or logging credentials. TLS private keys are strictly stat-only.
   - `server_configs` rejects forbidden secret keys and refuses `server_configs_apply_live: true` / `server_configs_reload_services: true`.
 - **Redaction before output**: `domain.Redact` uses pure RE2 patterns to strip URL credentials, bearer/cloud/VCS/bot tokens, PEM/age private keys, SCRAM hashes, passwords, and inline secret assignments from diffs, errors, and formatted reports.

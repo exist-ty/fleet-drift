@@ -63,6 +63,13 @@ var redactRules = []redactRule{
 	},
 }
 
+var sensitiveKeyRe = regexp.MustCompile(`(?i)(?:password|passwd|secret|api[-_]?key|access[-_]?key|secret[-_]?key|bot[-_]?token|auth[-_]?token|ingest[-_]?token|bearer[-_]?token|private[-_]?key|session[-_]?key|requirepass|masterauth|token|conninfo|dsn|credential|authorization|cookie)`)
+
+// IsSensitiveKey reports whether a configuration key name commonly carries credentials or secrets.
+func IsSensitiveKey(key string) bool {
+	return sensitiveKeyRe.MatchString(key)
+}
+
 // Redact replaces recognized secret literals in s with deterministic redaction markers.
 func Redact(s string) string {
 	out := s

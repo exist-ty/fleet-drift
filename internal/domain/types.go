@@ -25,6 +25,7 @@ const (
 	DomainNginx         Domain = "nginx"
 	DomainServerConfigs Domain = "server_configs"
 	DomainCaddy         Domain = "caddy"
+	DomainFiles         Domain = "files"
 )
 
 // AllDomains returns all supported domains in canonical order.
@@ -39,16 +40,17 @@ func AllDomains() []Domain {
 		DomainNginx,
 		DomainServerConfigs,
 		DomainCaddy,
+		DomainFiles,
 	}
 }
 
 // ParseDomain parses and validates a single domain name.
 func ParseDomain(raw string) (Domain, error) {
 	switch d := Domain(strings.TrimSpace(raw)); d {
-	case DomainHostTopology, DomainSystemd, DomainPkg, DomainDocker, DomainPostgres, DomainPgBouncer, DomainNginx, DomainServerConfigs, DomainCaddy:
+	case DomainHostTopology, DomainSystemd, DomainPkg, DomainDocker, DomainPostgres, DomainPgBouncer, DomainNginx, DomainServerConfigs, DomainCaddy, DomainFiles:
 		return d, nil
 	default:
-		return "", fmt.Errorf("unknown domain %q (valid: host_topology, systemd, pkg, docker, postgres, pgbouncer, nginx, server_configs, caddy)", raw)
+		return "", fmt.Errorf("unknown domain %q (valid: host_topology, systemd, pkg, docker, postgres, pgbouncer, nginx, server_configs, caddy, files)", raw)
 	}
 }
 
@@ -142,6 +144,11 @@ func isDegradingStatus(status string) bool {
 	}
 }
 
+func isUnknownStatusDiff(d Diff) bool {
+	return (d.Section == "snapshot" && d.Field == "snapshot" && d.Status == "missing") ||
+		(d.Section == "collector" && d.Field == "collect" && d.Status == "failed")
+}
+
 // ComputeStatus sorts diffs and updates counters plus SyncStatus and HealthStatus.
 func (r *DomainResult) ComputeStatus() {
 	r.SortDiffs()
@@ -156,7 +163,7 @@ func (r *DomainResult) ComputeStatus() {
 		} else {
 			r.Drifted++
 		}
-		if d.Section == "snapshot" && d.Field == "snapshot" && d.Status == "missing" {
+		if isUnknownStatusDiff(d) {
 			unknown = true
 		} else {
 			concreteDrift = true
@@ -253,7 +260,7 @@ func (r *Report) ComputeTotals() {
 			anyConcreteDrift = true
 		}
 		for _, d := range r.Domains[i].Diffs {
-			if !(d.Section == "snapshot" && d.Field == "snapshot" && d.Status == "missing") {
+			if !isUnknownStatusDiff(d) {
 				anyConcreteDrift = true
 				break
 			}
@@ -290,6 +297,8 @@ type Snapshot struct {
 	Nginx         *NginxSnapshot         `json:"nginx,omitempty"`
 	ServerConfigs *ServerConfigsSnapshot `json:"server_configs,omitempty"`
 	Caddy         *CaddySnapshot         `json:"caddy,omitempty"`
+	Files         *FilesSnapshot         `json:"files,omitempty"`
+	DomainErrors  map[Domain]string      `json:"domain_errors,omitempty"`
 }
 
 // ValidationIssue describes one declarative policy or schema violation.
@@ -315,6 +324,7 @@ type TargetInventory struct {
 	Nginx         *NginxTarget
 	ServerConfigs *ServerConfigsTarget
 	Caddy         *CaddyTarget
+	Files         *FilesTarget
 	Ignores       []IgnoreRule
 }
 
